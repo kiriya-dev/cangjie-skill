@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-21
 
-**Status:** Approved direction; design commit awaiting final review
+**Status:** Approved for implementation
 
 **Repository:** `kiriya-dev/cangjie-skill`
 
@@ -897,4 +897,4 @@ The user approved:
 - million-character, deep, diverse, self-organizing scenarios;
 - saving the research artifact and proceeding to the design commit.
 
-Implementation remains gated on review of this committed design and a subsequent file-by-file implementation plan.
+The user approved the committed design on 2026-07-21 and authorized autonomous execution. Implementation remains governed by the file-by-file plan, test-first development, verification gates, and the release boundary in `PROJECT.md`.
