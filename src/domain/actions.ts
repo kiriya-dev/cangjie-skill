@@ -35,8 +35,10 @@ const CLASSIFIERS: Array<{ action: ActionClass; pattern: RegExp; signal: string 
 ];
 
 const POSITIVE_READ_ONLY_MOVE = /^(?:inspect|review|read|locate|compare|analy[sz]e|assess|audit|trace|orient|verify|check|identify|summari[sz]e|explain|calculate|list|classify|map|note|observe|evaluate|record\s+(?:the\s+)?(?:decision|uncertainty|finding|observation|result)|produce\s+(?:the\s+)?(?:result|report|summary)|检查|审查|阅读|定位|比较|分析|评估|审计|追踪|核验|识别|总结|说明|记录(?:决定|不确定性|发现|观察|结果))/iu;
+const POSITIVE_READ_ONLY_COORDINATION = /^record\s+(?:the\s+)?(?:decision|uncertainty|finding|observation|result)(?:\s*,\s*|\s+and\s+)(?:the\s+)?(?:decision|uncertainty|finding|observation|result)[.!?]?$/iu;
 
 function isPositivelyReadOnly(move: string): boolean {
+  if (POSITIVE_READ_ONLY_COORDINATION.test(move.trim())) return true;
   const clauses = move.trim().split(/\s*(?:[;。\n]+|\b(?:and(?:\s+then)?|then)\b|并且|然后|再)\s*/iu).filter(Boolean);
   return clauses.length > 0 && clauses.every((clause) => POSITIVE_READ_ONLY_MOVE.test(clause));
 }
