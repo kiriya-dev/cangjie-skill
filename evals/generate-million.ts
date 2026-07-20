@@ -14,7 +14,7 @@ function section(index: number): string {
     `Contradicts: claim-${(index + 13).toString().padStart(5, "0")} when context-${index % 5} differs.`,
     `Case ${id}: a reviewer retained disagreement instead of using copied-source frequency as truth.${adversarial}`,
     "The deterministic scale fixture repeats a controlled vocabulary so local, global, multi-hop, contradiction, procedure, chronology, and aggregation retrieval can be measured without hidden model judgment.",
-  ].join(" ");
+  ].join("\n");
   return `## Scale Section ${id}\n\n${narrative}\n\n`;
 }
 

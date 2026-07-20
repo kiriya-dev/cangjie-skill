@@ -40,6 +40,8 @@ test("million-character fixture is complete, resumable, evidence-linked, and inc
 
   const compiled = compileWindows(clean.windows, clean.spans);
   const spanIds = new Set(clean.spans.map((span) => span.source_span_id));
+  assert.ok(compiled.playUnits.length > 500);
+  assert.ok(compiled.playUnits.some((unit) => unit.kind === "procedure"));
   assert.ok(compiled.playUnits.every((unit) => unit.evidence_refs.every((spanId) => spanIds.has(spanId))));
   assert.ok(compiled.rejected.some((item) => item.reason === "source_instruction"));
 
