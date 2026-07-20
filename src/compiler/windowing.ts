@@ -87,7 +87,6 @@ export function createStructuralWindows(sourceSpans: readonly SourceSpan[], conf
       const textHash = sha256(piece.text);
       const sourceSpanId = stableId("span", {
         sourceId: sourceSpan.source_id,
-        sourceHash: sourceSpan.source_hash,
         start: sourceSpan.locator.start + piece.start,
         end: sourceSpan.locator.start + piece.end,
         textHash,

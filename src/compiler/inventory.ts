@@ -59,7 +59,7 @@ export async function inventorySources(values: readonly (string | DeclaredSource
       const sourceHash = sha256(`unreadable:${path}`);
       entries.push({
         schema_version: SCHEMA_VERSION,
-        source_id: stableId("source", { path, sourceHash }),
+        source_id: stableId("source", { path, externalId: declaration.externalId }),
         source_hash: sourceHash,
         logical_name: basename(path),
         path,
@@ -77,7 +77,7 @@ export async function inventorySources(values: readonly (string | DeclaredSource
     }
 
     const sourceHash = sha256(bytes);
-    const sourceId = stableId("source", { path, sourceHash });
+    const sourceId = stableId("source", { path, externalId: declaration.externalId });
     const supported = extension in MEDIA_TYPES;
     const text = supported ? bytes.toString("utf8").normalize("NFC") : "";
     const status: SourceRecord["status"] = !supported ? "unsupported" : text.length === 0 ? "empty" : "supported";

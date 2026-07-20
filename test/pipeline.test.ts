@@ -65,3 +65,15 @@ test("pipeline state advances only with a receipt and valid transition", () => {
   assert.throws(() => advanceState(state, "compiled", receipt), /INVALID_STATE_TRANSITION/);
   assert.throws(() => advanceState(state, "inventoried", { ...receipt, stage: "windowed" }), /RECEIPT_STAGE_MISMATCH/);
 });
+
+test("an equal-length local edit preserves unaffected span and window identities", () => {
+  const before = sourceSpan();
+  const after = { ...before, source_hash: "new_revision", text: before.text.replace("automated", "human____") };
+  const config = { maxCharacters: 90, overlapCharacters: 10, batchSize: 1 };
+  const first = runWindowStage([before], config);
+  const second = runWindowStage([after], config);
+  const firstIds = new Set(first.windows.map((window) => window.window_id));
+  const retained = second.windows.filter((window) => firstIds.has(window.window_id));
+
+  assert.ok(retained.length >= first.windows.length - 1);
+});

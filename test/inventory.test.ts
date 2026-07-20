@@ -41,6 +41,20 @@ test("inventory IDs and source-set hash are deterministic", async (context) => {
   assert.equal(first.spans[0]?.source_span_id, second.spans[0]?.source_span_id);
 });
 
+test("source identity survives a content revision while source hash changes", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-revision-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "source.txt");
+  await writeFile(source, "revision one", "utf8");
+  const first = await inventorySources([source]);
+  await writeFile(source, "revision two", "utf8");
+  const second = await inventorySources([source]);
+
+  assert.equal(first.entries[0]?.source_id, second.entries[0]?.source_id);
+  assert.notEqual(first.entries[0]?.source_hash, second.entries[0]?.source_hash);
+  assert.notEqual(first.sourceSetHash, second.sourceSetHash);
+});
+
 test("pack store writes JSON and JSONL atomically and reads them back", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "cangjie-store-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
