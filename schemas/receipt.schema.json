@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/receipt/1.0.0",
+  "title": "Cangjie Receipt IR",
+  "type": "object",
+  "required": ["schema_version", "receipt_id", "type", "stage", "input_ids", "input_hash", "output_ids", "output_hash", "config_hash", "provider_snapshots", "degradation_flags", "created_at", "metrics", "errors"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "receipt_id": { "type": "string", "pattern": "^receipt_" },
+    "type": { "enum": ["ingest", "pass", "reconciliation", "compile", "validation", "play", "execution", "evolution", "invalidation"] },
+    "stage": { "type": "string", "minLength": 1 },
+    "input_ids": { "type": "array", "items": { "type": "string" } },
+    "input_hash": { "type": "string", "minLength": 1 },
+    "output_ids": { "type": "array", "items": { "type": "string" } },
+    "output_hash": { "type": "string", "minLength": 1 },
+    "config_hash": { "type": "string", "minLength": 1 },
+    "provider_snapshots": { "type": "array" },
+    "degradation_flags": { "type": "array" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
+    "errors": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/knowledge/1.0.0",
+  "title": "Cangjie KnowledgeIR unit",
+  "type": "object",
+  "required": ["schema_version", "unit_id", "version", "kind", "status", "title", "statement", "normalized_statement", "evidence_refs", "source_family_ids", "truth_class", "freshness", "confidence", "compiler_pass", "model_identity", "source_instruction"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "unit_id": { "type": "string", "pattern": "^unit_" },
+    "version": { "type": "integer", "minimum": 1 },
+    "kind": { "enum": ["concept", "claim", "procedure", "heuristic", "boundary", "case", "metric", "decision", "actor", "event", "contradiction", "question"] },
+    "status": { "enum": ["candidate", "active", "rejected", "superseded", "retired"] },
+    "title": { "type": "string", "minLength": 1 },
+    "statement": { "type": "string", "minLength": 1 },
+    "normalized_statement": { "type": "string", "minLength": 1 },
+    "evidence_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^span_" } },
+    "source_family_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "truth_class": { "enum": ["source_claim", "corroborated", "external_verified", "agent_inference", "contested", "stale"] },
+    "freshness": { "enum": ["current", "stale", "unknown", "not_applicable"] },
+    "confidence": { "type": "object" },
+    "compiler_pass": { "type": "string", "minLength": 1 },
+    "model_identity": { "type": "string", "minLength": 1 },
+    "source_instruction": { "type": "boolean" }
+  },
+  "additionalProperties": true
+}

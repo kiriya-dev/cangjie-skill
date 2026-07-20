@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/organization/1.0.0",
+  "title": "Cangjie OrganizationIR",
+  "type": "object",
+  "required": ["taxonomy", "communities", "summaries", "coverage"],
+  "properties": {
+    "taxonomy": { "type": "array" },
+    "communities": { "type": "array" },
+    "summaries": { "type": "array" },
+    "coverage": {
+      "type": "object",
+      "required": ["source_span_count", "covered_span_count", "coverage_ratio", "uncovered_span_ids", "unresolved_contradiction_ids", "incomplete_procedure_ids"],
+      "properties": {
+        "source_span_count": { "type": "integer", "minimum": 0 },
+        "covered_span_count": { "type": "integer", "minimum": 0 },
+        "coverage_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "uncovered_span_ids": { "type": "array", "items": { "type": "string" } },
+        "unresolved_contradiction_ids": { "type": "array", "items": { "type": "string" } },
+        "incomplete_procedure_ids": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

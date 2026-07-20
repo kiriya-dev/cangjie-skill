@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/play/1.0.0",
+  "title": "Cangjie PlayIR unit",
+  "type": "object",
+  "required": ["schema_version", "unit_id", "version", "kind", "status", "intent", "signals", "preconditions", "contraindications", "moves", "stop_conditions", "outputs", "evidence_refs", "compile_receipt_id"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "unit_id": { "type": "string", "pattern": "^unit_" },
+    "version": { "type": "integer", "minimum": 1 },
+    "kind": { "type": "string" },
+    "status": { "enum": ["active", "superseded", "retired"] },
+    "intent": { "type": "string", "minLength": 1 },
+    "signals": { "type": "array", "items": { "type": "string" } },
+    "preconditions": { "type": "array", "items": { "type": "string" } },
+    "contraindications": { "type": "array", "items": { "type": "string" } },
+    "moves": { "type": "array", "items": { "type": "string" } },
+    "stop_conditions": { "type": "array", "items": { "type": "string" } },
+    "outputs": { "type": "array", "items": { "type": "string" } },
+    "evidence_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^span_" } },
+    "compile_receipt_id": { "type": "string", "pattern": "^receipt_" }
+  },
+  "additionalProperties": true
+}

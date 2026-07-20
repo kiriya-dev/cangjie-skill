@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/source/1.0.0",
+  "title": "Cangjie SourceIR record",
+  "type": "object",
+  "required": ["schema_version", "source_id", "source_hash", "logical_name", "path", "media_type", "language", "status", "trust", "allowed_use", "characters"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "source_id": { "type": "string", "pattern": "^source_" },
+    "source_hash": { "type": "string", "minLength": 16 },
+    "logical_name": { "type": "string", "minLength": 1 },
+    "path": { "type": "string", "minLength": 1 },
+    "media_type": { "type": "string", "minLength": 1 },
+    "language": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["supported", "unsupported", "failed", "excluded", "empty"] },
+    "trust": { "enum": ["trusted", "untrusted", "learn_projection"] },
+    "allowed_use": { "enum": ["compile", "reference_only", "excluded"] },
+    "characters": { "type": "integer", "minimum": 0 },
+    "error": { "type": "string" },
+    "external_id": { "type": "string" },
+    "evidence_status": { "enum": ["annotated", "verified"] }
+  },
+  "additionalProperties": false
+}

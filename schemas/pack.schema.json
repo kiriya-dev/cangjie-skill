@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/pack/1.0.0",
+  "title": "Cangjie Playable Knowledge Pack manifest",
+  "type": "object",
+  "required": ["schema_version", "compiler_version", "pack_id", "name", "source_set_hash", "profile", "state", "providers", "degradation_flags", "created_at", "updated_at"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "compiler_version": { "type": "string", "minLength": 1 },
+    "pack_id": { "type": "string", "pattern": "^pack_" },
+    "name": { "type": "string", "minLength": 1 },
+    "source_set_hash": { "type": "string", "minLength": 1 },
+    "profile": { "enum": ["portable", "deep", "learn", "audit"] },
+    "state": { "enum": ["created", "inventoried", "normalized", "windowed", "extracted", "reconciled", "organized", "compiled", "validated", "active", "degraded", "failed", "blocked", "superseded", "retired"] },
+    "providers": { "type": "array" },
+    "degradation_flags": { "type": "array" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "last_validation_receipt_id": { "type": "string", "pattern": "^receipt_" }
+  },
+  "additionalProperties": false
+}
