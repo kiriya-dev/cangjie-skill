@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { compileWindows } from "../src/compiler/compile.js";
 import { computeInvalidation, type DependencyGraph } from "../src/compiler/invalidation.js";
@@ -7,6 +10,8 @@ import { runWindowStage } from "../src/compiler/pipeline.js";
 import { sha256, stableId } from "../src/domain/ids.js";
 import { SCHEMA_VERSION, type SourceSpan } from "../src/domain/types.js";
 import { editCorpusOnePercent, generateMillionCharacterCorpus } from "../evals/generate-million.js";
+import { readJson, readPack } from "../src/io/pack-store.js";
+import { invokeCli } from "./cli-helpers.js";
 
 function rootSpan(text: string): SourceSpan {
   return {
@@ -64,4 +69,34 @@ test("million-character fixture is complete, resumable, evidence-linked, and inc
   const invalidation = computeInvalidation(graph, changedSpanIds);
   const totalArtifacts = new Set([...Object.keys(graph), ...Object.values(graph).flat()]).size;
   assert.ok(invalidation.rebuild.length / totalArtifacts < 0.05);
+});
+
+test("million-character corpus passes the real CLI inventory, I/O, update, and validation path", { timeout: 30_000 }, async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-scale-cli-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "million.md");
+  const packPath = join(directory, "pack");
+  const corpus = generateMillionCharacterCorpus(1_000_000);
+  await writeFile(source, corpus, "utf8");
+
+  const ingest = await invokeCli(["ingest", "--pack", packPath, "--source", source]);
+  const build = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  const before = await readPack(packPath);
+  assert.equal(ingest.code, 0, ingest.stderr);
+  assert.equal(build.code, 0, JSON.stringify(build.json));
+  assert.equal(before.sources[0]?.characters, 1_000_000);
+  assert.ok(before.windows.length > 500);
+  assert.ok(before.play_units.length > 500);
+  assert.equal((await invokeCli(["validate", "--pack", packPath])).code, 0);
+
+  await writeFile(source, editCorpusOnePercent(corpus), "utf8");
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
+  const update = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  const output = update.json as { metrics: { windows: number; extracted_windows: number; reused_units: number } };
+  const invalidations = await readJson<Array<{ rebuild: string[]; reused: string[] }>>(join(packPath, "state", "invalidations.json"));
+  assert.equal(update.code, 0, JSON.stringify(update.json));
+  assert.ok(output.metrics.extracted_windows / output.metrics.windows < 0.05);
+  assert.ok(output.metrics.reused_units > 500);
+  assert.ok(invalidations.at(-1)!.rebuild.length > 0);
+  assert.ok(invalidations.at(-1)!.reused.length > invalidations.at(-1)!.rebuild.length);
 });
