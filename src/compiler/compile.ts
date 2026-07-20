@@ -1,4 +1,5 @@
 import { canonicalJson, sha256, stableId } from "../domain/ids.js";
+import { projectPlayUnit } from "../domain/governance.js";
 import { validatePromotion } from "../domain/validation.js";
 import {
   SCHEMA_VERSION,
@@ -13,7 +14,7 @@ import {
   type StageReceipt,
   type TruthClass,
 } from "../domain/types.js";
-import { extractCandidates } from "./extract.js";
+import { extractCandidates, type ExtractionResult } from "./extract.js";
 import { organizeKnowledge } from "./organize.js";
 import { reconcileKnowledge } from "./reconcile.js";
 
@@ -21,7 +22,10 @@ export interface CompileOptions {
   sourceFamilies?: Readonly<Record<string, string>>;
   previousUnits?: readonly KnowledgeUnit[];
   truthBySource?: Readonly<Record<string, TruthClass>>;
+  truthByWindow?: Readonly<Record<string, TruthClass>>;
   externalIdsByWindow?: Readonly<Record<string, string[]>>;
+  preExtracted?: ExtractionResult;
+  extractionMetrics?: { extractedWindows: number; reusedUnits: number };
 }
 
 export interface CompileResult {
@@ -35,80 +39,24 @@ export interface CompileResult {
   receipt: StageReceipt;
 }
 
-const PLAYABLE_KINDS = new Set(["procedure", "heuristic", "boundary", "decision", "contradiction"]);
-
-function compilePlayUnit(
-  unit: KnowledgeUnit,
-  relations: readonly KnowledgeRelation[],
-  compileReceiptId: string,
-): PlayUnit | undefined {
-  if (!PLAYABLE_KINDS.has(unit.kind)) return undefined;
-  const promotion = validatePromotion(unit);
-  if (!promotion.ok) return undefined;
-  const supportingUnits = relations
-    .filter((relation) => relation.to_unit_id === unit.unit_id && relation.kind === "supports")
-    .map((relation) => relation.from_unit_id);
-  const contradictingUnits = relations
-    .filter((relation) => relation.kind === "contradicts" && [relation.from_unit_id, relation.to_unit_id].includes(unit.unit_id))
-    .map((relation) => relation.from_unit_id === unit.unit_id ? relation.to_unit_id : relation.from_unit_id);
-  const stopConditions = unit.stop_conditions.length > 0
-    ? unit.stop_conditions
-    : unit.kind === "boundary"
-      ? [unit.statement]
-      : [];
-  const moves = unit.moves.length > 0 ? unit.moves : [unit.statement];
-  if (stopConditions.length === 0) return undefined;
-  return {
-    schema_version: SCHEMA_VERSION,
-    unit_id: unit.unit_id,
-    version: unit.version,
-    kind: unit.kind,
-    status: "active",
-    intent: unit.statement,
-    signals: unit.tags.filter((tag) => !tag.startsWith("contradicts=")),
-    inputs: [],
-    preconditions: unit.preconditions,
-    contraindications: unit.contraindications,
-    moves,
-    stop_conditions: stopConditions,
-    outputs: [`${unit.kind}_result`],
-    boundaries: unit.kind === "boundary" ? [unit.statement] : [],
-    known_failures: unit.known_failures,
-    alternatives: unit.alternatives,
-    evidence_refs: unit.evidence_refs,
-    supporting_units: supportingUnits.sort(),
-    contradicting_units: [...new Set(contradictingUnits)].sort(),
-    dependencies: relations
-      .filter((relation) => relation.from_unit_id === unit.unit_id && relation.kind === "depends_on")
-      .map((relation) => relation.to_unit_id)
-      .sort(),
-    confidence: unit.confidence,
-    truth_class: unit.truth_class,
-    freshness: unit.freshness,
-    coverage: unit.confidence.completeness,
-    action_class: unit.action_class,
-    risk_class: unit.risk_class,
-    derived_from: [unit.unit_id],
-    supersedes: unit.supersedes,
-    compile_receipt_id: compileReceiptId,
-  };
-}
-
 export function compileWindows(
   windows: readonly EvidenceWindow[],
   spans: readonly SourceSpan[],
   options: CompileOptions = {},
 ): CompileResult {
   const currentWindowIds = new Set(windows.map((window) => window.window_id));
-  const reusableUnits = (options.previousUnits ?? []).filter((unit) =>
+  const reusableUnits = options.preExtracted === undefined ? (options.previousUnits ?? []).filter((unit) =>
     unit.derived_from.length > 0 && unit.derived_from.every((windowId) => currentWindowIds.has(windowId))
-  );
+  ) : [];
   const reusedWindowIds = new Set(reusableUnits.flatMap((unit) => unit.derived_from));
   const windowsToExtract = windows.filter((window) => !reusedWindowIds.has(window.window_id));
-  const extracted = extractCandidates(windowsToExtract, options.sourceFamilies, {
+  const extracted = options.preExtracted ?? extractCandidates(windowsToExtract, options.sourceFamilies, {
     ...(options.truthBySource === undefined ? {} : { truthBySource: options.truthBySource }),
+    ...(options.truthByWindow === undefined ? {} : { truthByWindow: options.truthByWindow }),
     ...(options.externalIdsByWindow === undefined ? {} : { externalIdsByWindow: options.externalIdsByWindow }),
   });
+  const extractedWindowCount = options.extractionMetrics?.extractedWindows ?? windowsToExtract.length;
+  const reusedUnitCount = options.extractionMetrics?.reusedUnits ?? reusableUnits.length;
   const reconciled = reconcileKnowledge([
     ...reusableUnits.map((unit) => ({ ...unit, status: "candidate" as const })),
     ...extracted.candidates,
@@ -140,14 +88,14 @@ export function compileWindows(
   const extractionReceipt = stageReceipt(
     "extracted",
     "pass",
-    windowsToExtract.map((window) => window.window_id),
+    (options.preExtracted === undefined ? windowsToExtract : windows).map((window) => window.window_id),
     [...extracted.candidates.map((unit) => unit.unit_id), ...extracted.rejected.map((item) => item.unit_id)],
     extracted,
     {
       candidates: extracted.candidates.length,
       rejected: extracted.rejected.length,
-      extracted_windows: windowsToExtract.length,
-      reused_units: reusableUnits.length,
+      extracted_windows: extractedWindowCount,
+      reused_units: reusedUnitCount,
     },
   );
   const reconciliationReceipt = stageReceipt(
@@ -176,7 +124,7 @@ export function compileWindows(
     status: validatePromotion(unit).ok ? "active" as const : "candidate" as const,
   }));
   const playUnits = units
-    .map((unit) => compilePlayUnit(unit, reconciled.relations, compileReceiptId))
+    .map((unit) => validatePromotion(unit).ok ? projectPlayUnit(unit, reconciled.relations, compileReceiptId) : undefined)
     .filter((unit): unit is PlayUnit => unit !== undefined)
     .sort((left, right) => left.unit_id.localeCompare(right.unit_id));
   const organization = organizeKnowledge(spans, units, reconciled.relations, reconciled.contradictions);
@@ -212,8 +160,8 @@ export function compileWindows(
     created_at: now,
     metrics: {
       windows: windows.length,
-      extracted_windows: windowsToExtract.length,
-      reused_units: reusableUnits.length,
+      extracted_windows: extractedWindowCount,
+      reused_units: reusedUnitCount,
       candidates: extracted.candidates.length,
       units: units.length,
       play_units: playUnits.length,

@@ -1,5 +1,6 @@
 import { stableId } from "../domain/ids.js";
 import { classifyAction } from "../domain/actions.js";
+import { knowledgeUnitId, normalizeKnowledgeText } from "../domain/governance.js";
 import {
   SCHEMA_VERSION,
   type EvidenceWindow,
@@ -25,17 +26,11 @@ export interface ExtractionResult {
 
 export interface ExtractionMetadata {
   truthBySource?: Readonly<Record<string, TruthClass>>;
+  truthByWindow?: Readonly<Record<string, TruthClass>>;
   externalIdsByWindow?: Readonly<Record<string, string[]>>;
 }
 
-function normalizeStatement(value: string): string {
-  return value
-    .normalize("NFKC")
-    .toLocaleLowerCase("en")
-    .replace(/[\p{P}\p{S}]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
+const normalizeStatement = normalizeKnowledgeText;
 
 function sourceBody(window: EvidenceWindow): string {
   const prefix = `${window.context_header}\n\n`;
@@ -100,22 +95,22 @@ export function extractCandidates(
     const stopConditions = metadataValue(lines, /^(?:stop|停止条件|停止)\s*:\s*(.+)$/iu);
     const knownFailures = metadataValue(lines, /^(?:failure|失败)\s*:\s*(.+)$/iu);
     const alternatives = metadataValue(lines, /^(?:alternative|替代)\s*:\s*(.+)$/iu);
-    const action = classifyAction([statement, ...moves].join(" "));
-    const contractIdentity = ["procedure", "heuristic", "boundary", "decision"].includes(kind)
-      ? {
-          statement: normalized,
-          preconditions: preconditions.map(normalizeStatement),
-          contraindications: contraindications.map(normalizeStatement),
-          moves: moves.map(normalizeStatement),
-          stopConditions: stopConditions.map(normalizeStatement),
-          knownFailures: knownFailures.map(normalizeStatement),
-          alternatives: alternatives.map(normalizeStatement),
-          actionClass: action.action_class,
-        }
-      : { statement: normalized };
-    const unitId = stableId("unit", { kind, contract: contractIdentity });
+    const action = classifyAction([statement, ...moves].join(" "), moves);
+    const unitId = knowledgeUnitId({
+      kind,
+      normalized_statement: normalized,
+      preconditions,
+      contraindications,
+      moves,
+      stop_conditions: stopConditions,
+      known_failures: knownFailures,
+      alternatives,
+      action_class: action.action_class,
+    });
     const sourceFamily = sourceFamilies[window.source_id] ?? window.source_id;
-    const truthClass = metadata.truthBySource?.[window.source_id] ?? "source_claim";
+    const truthClass = metadata.truthByWindow?.[window.window_id]
+      ?? metadata.truthBySource?.[window.source_id]
+      ?? "source_claim";
     const externalIds = metadata.externalIdsByWindow?.[window.window_id];
     const completeness = kind === "procedure"
       ? [moves.length > 0, preconditions.length > 0, stopConditions.length > 0].filter(Boolean).length / 3
@@ -164,7 +159,18 @@ export function extractCandidates(
       if (lensKind === undefined || lensStatement === undefined || lensStatement.length === 0) continue;
       const lensNormalized = normalizeStatement(lensStatement);
       const lensAction = classifyAction(lensStatement);
-      const lensId = stableId("unit", { kind: lensKind, contract: { statement: lensNormalized } });
+      const lensStopConditions = lensKind === "boundary" ? [lensStatement] : [];
+      const lensId = knowledgeUnitId({
+        kind: lensKind,
+        normalized_statement: lensNormalized,
+        preconditions: [],
+        contraindications: [],
+        moves: [],
+        stop_conditions: lensStopConditions,
+        known_failures: [],
+        alternatives: [],
+        action_class: lensAction.action_class,
+      });
       candidates.push({
         schema_version: SCHEMA_VERSION,
         unit_id: lensId,
@@ -186,7 +192,7 @@ export function extractCandidates(
         preconditions: [],
         contraindications: [],
         moves: [],
-        stop_conditions: lensKind === "boundary" ? [lensStatement] : [],
+        stop_conditions: lensStopConditions,
         known_failures: [],
         alternatives: [],
         action_class: lensAction.action_class,

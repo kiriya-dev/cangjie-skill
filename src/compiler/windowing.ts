@@ -38,7 +38,7 @@ function splitLongText(text: string, start: number, headingPath: string[], confi
 
 function structuralPieces(span: SourceSpan, config: WindowConfig): TextPiece[] {
   const pieces: TextPiece[] = [];
-  const headingPath: string[] = [];
+  const headingStack: Array<{ level: number; title: string }> = [];
   const lines = span.text.split(/(?<=\n)/u);
   let offset = 0;
   let paragraph = "";
@@ -47,7 +47,7 @@ function structuralPieces(span: SourceSpan, config: WindowConfig): TextPiece[] {
   const flush = (): void => {
     const text = paragraph.trimEnd();
     if (text.length > 0) {
-      pieces.push(...splitLongText(text, paragraphStart, [...headingPath], config));
+      pieces.push(...splitLongText(text, paragraphStart, headingStack.map((heading) => heading.title), config));
     }
     paragraph = "";
   };
@@ -58,8 +58,8 @@ function structuralPieces(span: SourceSpan, config: WindowConfig): TextPiece[] {
     if (heading) {
       flush();
       const level = heading[1]?.length ?? 1;
-      headingPath.splice(Math.min(level - 1, headingPath.length));
-      headingPath.push(heading[2] ?? "Untitled");
+      while ((headingStack.at(-1)?.level ?? 0) >= level) headingStack.pop();
+      headingStack.push({ level, title: heading[2] ?? "Untitled" });
       offset += line.length;
       continue;
     }
@@ -83,13 +83,16 @@ export function createStructuralWindows(sourceSpans: readonly SourceSpan[], conf
 
   for (const sourceSpan of sourceSpans) {
     const pieces = structuralPieces(sourceSpan, config);
+    const occurrences = new Map<string, number>();
     const created = pieces.map((piece) => {
       const textHash = sha256(piece.text);
+      const occurrenceKey = `${piece.headingPath.join("\u001f")}\u001e${textHash}`;
+      const occurrence = occurrences.get(occurrenceKey) ?? 0;
+      occurrences.set(occurrenceKey, occurrence + 1);
+      const structuralAnchor = { heading_path: piece.headingPath, text_hash: textHash, occurrence };
       const sourceSpanId = stableId("span", {
         sourceId: sourceSpan.source_id,
-        start: sourceSpan.locator.start + piece.start,
-        end: sourceSpan.locator.start + piece.end,
-        textHash,
+        structuralAnchor,
       });
       return {
         schema_version: SCHEMA_VERSION,
@@ -105,6 +108,7 @@ export function createStructuralWindows(sourceSpans: readonly SourceSpan[], conf
         text: piece.text,
         text_hash: textHash,
         parent_span_id: sourceSpan.source_span_id,
+        structural_anchor: structuralAnchor,
       } satisfies SourceSpan;
     });
 

@@ -85,7 +85,7 @@ export function searchBuiltIn(
       reasons.push(`lexical:${token}`);
     }
     score *= modeBoost(mode, unit);
-    if (mode === "audit" && (unit.freshness === "stale" || unit.truth_class === "contested")) {
+    if (score > 0 && mode === "audit" && (unit.freshness === "stale" || unit.truth_class === "contested")) {
       score += 1;
       reasons.push(`audit:${unit.freshness === "stale" ? "stale" : "contested"}`);
     }

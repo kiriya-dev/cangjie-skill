@@ -87,7 +87,12 @@ test("million-character corpus passes the real CLI inventory, I/O, update, and v
   assert.equal(before.sources[0]?.characters, 1_000_000);
   assert.ok(before.windows.length > 500);
   assert.ok(before.play_units.length > 500);
+  assert.ok(before.relations.length > 500);
+  assert.ok(before.contradictions.length > 500);
   assert.equal((await invokeCli(["validate", "--pack", packPath])).code, 0);
+  const evaluated = await invokeCli(["eval", "--pack", packPath]);
+  assert.equal(evaluated.code, 0, JSON.stringify(evaluated.json));
+  assert.ok((evaluated.json as { scenarios: Array<{ ok: boolean }> }).scenarios.every((scenario) => scenario.ok));
 
   await writeFile(source, editCorpusOnePercent(corpus), "utf8");
   assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);

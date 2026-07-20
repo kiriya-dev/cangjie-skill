@@ -46,6 +46,16 @@ node dist/src/cli.js ingest \
   --source <source-b.txt>
 ```
 
+Import an allowed Learn projection through the same read-only ingest boundary:
+
+```bash
+node dist/src/cli.js ingest \
+  --pack <pack-path> \
+  --learn-projection <projection.json>
+```
+
+The projection may contain only `annotated` or `verified` material and claims. Claim-level evidence status is authoritative and cannot be upgraded by a more trusted source record.
+
 Compile and validate the portable profile:
 
 ```bash
@@ -56,6 +66,8 @@ node dist/src/cli.js validate --pack <pack-path>
 Use `deep` only when an available semantic provider is recorded. A deep build without that provider must fail closed rather than silently fall back.
 
 Resume from recorded pipeline/batch receipts when inputs, config, and provider identities still match. Rebuild the transitive dependency closure when a source revision changes; reuse unaffected artifacts only when their input hashes still match.
+
+Extraction is checkpointed atomically per evidence window. `--interrupt-after-extractions <n>` exists only for deterministic recovery testing; do not use it in normal builds.
 
 ## Play knowledge
 
@@ -107,7 +119,19 @@ Record an observed execution only after the host has acted under its own authori
 node dist/src/cli.js record --pack <pack-path> --observation <execution.json>
 ```
 
-Accept bounded evolution edits only when integrity and safety gates remain green and a held-out score strictly improves. Never let evolution change source evidence, truth class, safety policy, or Learn-owned state.
+Evaluate a bounded evolution candidate first:
+
+```bash
+node dist/src/cli.js eval --pack <pack-path> --evolution <candidate.json>
+```
+
+The candidate file contains `{ "edit": { "unit_id": "...", "operations": [...] } }`. The evaluator persists an artifact-bound verification receipt and returns its ID. To apply an eligible candidate, pass only the edit and that persisted receipt ID:
+
+```bash
+node dist/src/cli.js record --pack <pack-path> --evolution <verified-edit.json>
+```
+
+`verified-edit.json` contains `{ "edit": { ... }, "verification_receipt_id": "evolution_verification_..." }`. Caller-authored scores are never trusted. Accept an edit only when deterministic integrity and safety gates remain green and the held-out score strictly improves. Never let evolution change source evidence, truth class, safety policy, or Learn-owned state; accepted overlays remain versioned and survive rebuilds.
 
 ## Verify before claiming completion
 

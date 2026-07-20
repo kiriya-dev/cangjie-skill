@@ -10,7 +10,8 @@ import relationSchema from "../../schemas/relation.schema.json" with { type: "js
 import sourceSchema from "../../schemas/source.schema.json" with { type: "json" };
 import spanSchema from "../../schemas/span.schema.json" with { type: "json" };
 import windowSchema from "../../schemas/window.schema.json" with { type: "json" };
-import { sha256, stableId } from "./ids.js";
+import { canonicalJson, sha256, stableId } from "./ids.js";
+import { knowledgeUnitId, normalizeKnowledgeText, packArtifactHash, projectPlayUnit } from "./governance.js";
 import {
   SCHEMA_VERSION,
   type KnowledgeUnit,
@@ -166,12 +167,21 @@ export function validatePack(pack: PackData): ValidationResult {
       errors.push(issue("SOURCE_HASH_MISMATCH", `/spans/${index}/source_hash`, `Span and source revisions differ.`));
     }
     hashMismatch(`/spans/${index}/text_hash`, sha256(span.text), span.text_hash, errors);
-    hashMismatch(`/spans/${index}/source_span_id`, stableId("span", {
-      sourceId: span.source_id,
-      start: span.locator.start,
-      end: span.locator.end,
-      textHash: span.text_hash,
-    }), span.source_span_id, errors);
+    const spanIdentity = span.structural_anchor === undefined
+      ? {
+          sourceId: span.source_id,
+          start: span.locator.start,
+          end: span.locator.end,
+          textHash: span.text_hash,
+        }
+      : { sourceId: span.source_id, structuralAnchor: span.structural_anchor };
+    hashMismatch(`/spans/${index}/source_span_id`, stableId("span", spanIdentity), span.source_span_id, errors);
+    if (span.structural_anchor !== undefined && (
+      span.structural_anchor.text_hash !== span.text_hash
+      || JSON.stringify(span.structural_anchor.heading_path) !== JSON.stringify(span.locator.heading_path)
+    )) {
+      errors.push(issue("HASH_MISMATCH", `/spans/${index}/structural_anchor`, "Structural anchor does not match span content and heading."));
+    }
     if (span.locator.end < span.locator.start || span.locator.end - span.locator.start !== span.text.length) {
       errors.push(issue("LOCATOR_INVALID", `/spans/${index}/locator`, "Locator must be ordered and match the text length."));
     }
@@ -199,6 +209,13 @@ export function validatePack(pack: PackData): ValidationResult {
   });
 
   pack.knowledge_units.forEach((unit, index) => {
+    if (unit.normalized_statement !== normalizeKnowledgeText(unit.statement)) {
+      errors.push(issue("HASH_MISMATCH", `/knowledge_units/${index}/normalized_statement`, "Normalized statement does not match statement."));
+    }
+    const expectedUnitId = knowledgeUnitId(unit);
+    if (unit.unit_id !== expectedUnitId) {
+      errors.push(issue("HASH_MISMATCH", `/knowledge_units/${index}/unit_id`, `Expected ${expectedUnitId}.`));
+    }
     for (const spanId of unit.evidence_refs) {
       if (!spanIds.has(spanId)) {
         errors.push(issue("ORPHAN_EVIDENCE", `/knowledge_units/${index}/evidence_refs`, `Unknown span ${spanId}.`));
@@ -257,10 +274,74 @@ export function validatePack(pack: PackData): ValidationResult {
         errors.push(issue("ORPHAN_PLAY_DEPENDENCY", `/play_units/${index}`, `Unknown unit ${unitId}.`));
       }
     }
-    if (!receiptIds.has(unit.compile_receipt_id)) {
-      errors.push(issue("ORPHAN_COMPILE_RECEIPT", `/play_units/${index}/compile_receipt_id`, `Unknown receipt ${unit.compile_receipt_id}.`));
+    const compileReceipt = pack.receipts.find((receipt) => receipt.receipt_id === unit.compile_receipt_id);
+    if (compileReceipt === undefined || compileReceipt.type !== "compile" || compileReceipt.stage !== "compiled") {
+      errors.push(issue("COMPILE_RECEIPT_INVALID", `/play_units/${index}/compile_receipt_id`, `Unknown or invalid compile receipt ${unit.compile_receipt_id}.`));
+    }
+    const knowledge = pack.knowledge_units.find((candidate) => candidate.unit_id === unit.unit_id);
+    if (knowledge !== undefined && unit.version === knowledge.version) {
+      const expected = projectPlayUnit(knowledge, pack.relations, unit.compile_receipt_id);
+      if (expected === undefined || canonicalJson(expected) !== canonicalJson(unit)) {
+        errors.push(issue("PLAY_KNOWLEDGE_MISMATCH", `/play_units/${index}`, "Play unit does not match its governed Knowledge projection."));
+      }
+    } else if (knowledge !== undefined && unit.version > knowledge.version) {
+      const evolutionReceipt = pack.receipts.find((receipt) =>
+        receipt.type === "evolution"
+        && receipt.stage === "evolution_accepted"
+        && receipt.evolution?.unit_id === unit.unit_id
+        && receipt.evolution.output_version === unit.version);
+      if (evolutionReceipt?.evolution === undefined
+        || evolutionReceipt.errors.length > 0
+        || evolutionReceipt.evolution.result_hash !== sha256(canonicalJson(unit))) {
+        errors.push(issue("EVOLUTION_LINEAGE_INVALID", `/play_units/${index}`, "Evolved Play unit lacks a matching accepted result receipt."));
+      }
+    } else if (knowledge !== undefined && unit.version < knowledge.version) {
+      errors.push(issue("PLAY_VERSION_INVALID", `/play_units/${index}/version`, "Play version cannot precede Knowledge version."));
     }
   });
+
+  const compileReceipts = pack.receipts.filter((receipt) => receipt.type === "compile" && receipt.stage === "compiled");
+  for (const receipt of compileReceipts) {
+    const expectedReceiptId = stableId("receipt", {
+      type: "compile",
+      windows: pack.windows.map((window) => window.window_id),
+      units: pack.knowledge_units.map((unit) => unit.unit_id),
+    });
+    const expectedInputHash = stableId("input", pack.windows.map((window) => window.input_hash));
+    const basePlayUnits = pack.knowledge_units
+      .map((unit) => validatePromotion(unit).ok ? projectPlayUnit(unit, pack.relations, receipt.receipt_id) : undefined)
+      .filter((unit): unit is PackData["play_units"][number] => unit !== undefined)
+      .sort((left, right) => left.unit_id.localeCompare(right.unit_id));
+    const expectedInputIds = pack.windows.map((window) => window.window_id);
+    const expectedOutputIds = [
+      ...pack.knowledge_units.map((unit) => unit.unit_id),
+      ...basePlayUnits.map((unit) => unit.unit_id),
+    ];
+    const expectedOutputHash = sha256(canonicalJson({
+      units: pack.knowledge_units,
+      relations: pack.relations,
+      playUnits: basePlayUnits,
+      organization: pack.organization,
+    }));
+    const contractValid = receipt.receipt_id === expectedReceiptId
+      && canonicalJson(receipt.input_ids) === canonicalJson(expectedInputIds)
+      && canonicalJson(receipt.output_ids) === canonicalJson(expectedOutputIds)
+      && receipt.config_hash === stableId("config", { extractor: "deterministic-baseline-v1" })
+      && canonicalJson(receipt.provider_snapshots) === canonicalJson([
+        { provider: "deterministic-baseline", version: "1", available: true },
+      ])
+      && receipt.degradation_flags.length === 0
+      && receipt.errors.length === 0;
+    if (!contractValid) {
+      errors.push(issue("COMPILE_RECEIPT_INVALID", `/receipts/${receipt.receipt_id}`, "Compile receipt identity or deterministic contract does not match current governed artifacts."));
+    }
+    if (receipt.input_hash !== expectedInputHash) {
+      errors.push(issue("HASH_MISMATCH", `/receipts/${receipt.receipt_id}/input_hash`, "Compile input hash does not match current windows."));
+    }
+    if (receipt.output_hash !== expectedOutputHash) {
+      errors.push(issue("HASH_MISMATCH", `/receipts/${receipt.receipt_id}/output_hash`, "Compile output hash does not match current governed artifacts."));
+    }
+  }
 
   if (pack.manifest.profile === "deep") {
     const semanticAvailable = pack.manifest.providers.some(
@@ -278,6 +359,22 @@ export function validatePack(pack: PackData): ValidationResult {
     const validationReceipt = pack.receipts.find((receipt) => receipt.receipt_id === pack.manifest.last_validation_receipt_id);
     if (validationReceipt && (validationReceipt.type !== "validation" || validationReceipt.stage !== "validated" || validationReceipt.errors.length > 0)) {
       errors.push(issue("ACTIVATION_RECEIPT_INVALID", "/manifest/last_validation_receipt_id", "Activation receipt is not a successful validation receipt."));
+    }
+    if (validationReceipt) {
+      const artifactHash = packArtifactHash(pack);
+      const expectedReceiptId = stableId("receipt", { type: "validation", pack: pack.manifest.pack_id, artifactHash });
+      const expectedInputIds = [pack.manifest.pack_id, ...pack.play_units.map((unit) => unit.unit_id)];
+      if (validationReceipt.receipt_id !== expectedReceiptId
+        || validationReceipt.input_hash !== artifactHash
+        || validationReceipt.output_hash !== artifactHash
+        || canonicalJson(validationReceipt.input_ids) !== canonicalJson(expectedInputIds)
+        || validationReceipt.output_ids.length !== 0
+        || validationReceipt.config_hash !== stableId("validation_config", { schema: SCHEMA_VERSION })
+        || canonicalJson(validationReceipt.provider_snapshots) !== canonicalJson(pack.manifest.providers)
+        || validationReceipt.degradation_flags.length !== 0
+        || validationReceipt.errors.length !== 0) {
+        errors.push(issue("ACTIVATION_RECEIPT_INVALID", "/manifest/last_validation_receipt_id", "Validation receipt is not bound to the current pack artifact hash."));
+      }
     }
     pack.sources.forEach((source, index) => {
       if (source.allowed_use === "compile" && source.status !== "supported") {

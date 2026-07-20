@@ -18,7 +18,19 @@
     "degradation_flags": { "type": "array", "items": { "$ref": "#/$defs/degradation" } },
     "created_at": { "type": "string", "format": "date-time" },
     "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
-    "errors": { "type": "array", "items": { "type": "string" } }
+    "errors": { "type": "array", "items": { "type": "string" } },
+    "evolution": {
+      "type": "object",
+      "required": ["unit_id", "verification_receipt_id", "base_version", "output_version", "result_hash"],
+      "properties": {
+        "unit_id": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" },
+        "verification_receipt_id": { "type": "string", "pattern": "^evolution_verification_[0-9a-f]{24}$" },
+        "base_version": { "type": "integer", "minimum": 1 },
+        "output_version": { "type": "integer", "minimum": 2 },
+        "result_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    }
   },
   "$defs": {
     "provider": {

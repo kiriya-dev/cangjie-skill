@@ -27,7 +27,17 @@
     "text_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "parent_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" },
     "previous_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" },
-    "next_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" }
+    "next_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" },
+    "structural_anchor": {
+      "type": "object",
+      "required": ["heading_path", "text_hash", "occurrence"],
+      "properties": {
+        "heading_path": { "type": "array", "items": { "type": "string" } },
+        "text_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "occurrence": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }

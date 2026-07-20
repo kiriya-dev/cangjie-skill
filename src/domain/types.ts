@@ -101,6 +101,11 @@ export interface SourceSpan {
   parent_span_id?: string;
   previous_span_id?: string;
   next_span_id?: string;
+  structural_anchor?: {
+    heading_path: string[];
+    text_hash: string;
+    occurrence: number;
+  };
 }
 
 export interface EvidenceWindow {
@@ -300,6 +305,13 @@ export interface StageReceipt {
   created_at: string;
   metrics: Record<string, number>;
   errors: string[];
+  evolution?: {
+    unit_id: string;
+    verification_receipt_id: string;
+    base_version: number;
+    output_version: number;
+    result_hash: string;
+  };
 }
 
 export interface PipelineState {

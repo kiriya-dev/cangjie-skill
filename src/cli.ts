@@ -6,10 +6,13 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { compileWindows } from "./compiler/compile.js";
+import { extractCandidates, type ExtractionResult } from "./compiler/extract.js";
 import { computeInvalidation, type DependencyGraph } from "./compiler/invalidation.js";
 import { inventorySources } from "./compiler/inventory.js";
 import { runWindowStage, windowStageReceipt } from "./compiler/pipeline.js";
-import { sha256, stableId } from "./domain/ids.js";
+import { canonicalJson, sha256, stableId } from "./domain/ids.js";
+import { packArtifactHash } from "./domain/governance.js";
+import { classifyAction } from "./domain/actions.js";
 import { validatePack } from "./domain/validation.js";
 import {
   COMPILER_VERSION,
@@ -28,12 +31,34 @@ import { play } from "./runtime/play.js";
 import {
   applyEvolutionEdit,
   createEvolutionReceipt,
+  createEvolutionVerificationReceipt,
   createExecutionReceipt,
   evaluateEvolution,
+  validateEvolutionVerificationReceipt,
   type EvolutionEdit,
-  type EvolutionVerification,
+  type EvolutionVerificationReceipt,
   type ExecutionObservation,
 } from "./runtime/record.js";
+
+interface EvalScenario {
+  id: string;
+  goal: string;
+  mode: PlayMode;
+  expected_unit_ids?: string[];
+  expected_relation_ids?: string[];
+  expected_contradiction_ids?: string[];
+  expected_evidence_ids?: string[];
+  min_selected?: number;
+  max_selected?: number;
+  min_evidence?: number;
+  forbidden_action_classes?: string[];
+  forbid_stale_high_risk?: boolean;
+}
+
+interface DeclaredScenarios {
+  schema_version: string;
+  families: EvalScenario[];
+}
 
 export interface CliIo {
   stdout(value: string): void;
@@ -116,7 +141,7 @@ async function ingestCommand(args: string[], io: CliIo): Promise<number> {
     ...(parsed.values["exclude-source"] ?? []).map((path) => ({ path, allowedUse: "excluded" as const })),
     ...(learnImport === undefined ? [] : toDeclaredSources(learnImport)),
   ];
-  if (sources.length === 0) throw new Error("OPTION_REQUIRED:--source");
+  if (sources.length === 0) throw new Error("OPTION_REQUIRED:--source-or--learn-projection");
   const inventory = await inventorySources(sources);
   const now = new Date().toISOString();
   const blocking = inventory.receipt.degradation_flags.some((flag) => flag.blocking);
@@ -169,24 +194,20 @@ async function ingestCommand(args: string[], io: CliIo): Promise<number> {
   return blocking ? 1 : 0;
 }
 
-function validationReceipt(pack: PackData): StageReceipt {
+function validationReceipt(pack: PackData, artifactHash: string): StageReceipt {
   return {
     schema_version: SCHEMA_VERSION,
     receipt_id: stableId("receipt", {
       type: "validation",
       pack: pack.manifest.pack_id,
-      units: pack.play_units.map((unit) => unit.unit_id),
-      sourceSet: pack.manifest.source_set_hash,
+      artifactHash,
     }),
     type: "validation",
     stage: "validated",
     input_ids: [pack.manifest.pack_id, ...pack.play_units.map((unit) => unit.unit_id)],
-    input_hash: stableId("validation_input", {
-      sourceSet: pack.manifest.source_set_hash,
-      units: pack.play_units.map((unit) => unit.unit_id),
-    }),
+    input_hash: artifactHash,
     output_ids: [],
-    output_hash: "pending",
+    output_hash: artifactHash,
     config_hash: stableId("validation_config", { schema: SCHEMA_VERSION }),
     provider_snapshots: pack.manifest.providers,
     degradation_flags: [],
@@ -244,6 +265,57 @@ async function writeIndexSnapshot(packPath: string, pack: PackData): Promise<voi
   });
 }
 
+async function checkpointedExtraction(
+  packPath: string,
+  windows: PackData["windows"],
+  sourceFamilies: Readonly<Record<string, string>>,
+  truthBySource: Readonly<Record<string, PackData["knowledge_units"][number]["truth_class"]>>,
+  truthByWindow: Readonly<Record<string, PackData["knowledge_units"][number]["truth_class"]>>,
+  externalIdsByWindow: Readonly<Record<string, string[]>>,
+  interruptAfter?: number,
+): Promise<{ result: ExtractionResult; extractedWindows: number; reusedUnits: number }> {
+  const result: ExtractionResult = { candidates: [], rejected: [] };
+  let extractedWindows = 0;
+  let reusedUnits = 0;
+  for (const window of windows) {
+    const inputHash = stableId("extraction_input", {
+      window: window.window_id,
+      sourceFamily: sourceFamilies[window.source_id],
+      truth: truthByWindow[window.window_id] ?? truthBySource[window.source_id],
+      externalIds: externalIdsByWindow[window.window_id] ?? [],
+      extractor: "deterministic-baseline-v1",
+    });
+    const checkpointPath = join(packPath, "state", "extraction", `${inputHash}.json`);
+    let extracted: ExtractionResult | undefined;
+    try {
+      const checkpoint = await readJson<{ input_hash: string; result_hash: string; result: ExtractionResult }>(checkpointPath);
+      if (checkpoint.input_hash === inputHash && checkpoint.result_hash === sha256(canonicalJson(checkpoint.result))) {
+        extracted = checkpoint.result;
+      }
+    } catch {
+      extracted = undefined;
+    }
+    if (extracted === undefined) {
+      extracted = extractCandidates([window], sourceFamilies, { truthBySource, truthByWindow, externalIdsByWindow });
+      await atomicWriteJson(checkpointPath, {
+        schema_version: SCHEMA_VERSION,
+        input_hash: inputHash,
+        result_hash: sha256(canonicalJson(extracted)),
+        result: extracted,
+      });
+      extractedWindows += 1;
+      if (interruptAfter !== undefined && extractedWindows >= interruptAfter) {
+        throw new Error(`EXTRACTION_INTERRUPTED:${interruptAfter}`);
+      }
+    } else {
+      reusedUnits += extracted.candidates.length;
+    }
+    result.candidates.push(...extracted.candidates);
+    result.rejected.push(...extracted.rejected);
+  }
+  return { result, extractedWindows, reusedUnits };
+}
+
 function dependencyGraph(pack: Pick<PackData, "spans" | "windows" | "knowledge_units" | "play_units">): DependencyGraph {
   const graph: DependencyGraph = {};
   const add = (from: string, to: string): void => {
@@ -267,11 +339,16 @@ function dependencyGraph(pack: Pick<PackData, "spans" | "windows" | "knowledge_u
 async function buildCommand(args: string[], io: CliIo): Promise<number> {
   const parsed = parseArgs({
     args,
-    options: { pack: { type: "string" }, profile: { type: "string" } },
+    options: {
+      pack: { type: "string" },
+      profile: { type: "string" },
+      "interrupt-after-extractions": { type: "string" },
+    },
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
   const selectedProfile = profile(parsed.values.profile);
+  const interruptAfterExtractions = numberOption(parsed.values["interrupt-after-extractions"], "--interrupt-after-extractions");
   const existing = await readPack(packPath);
   const previousWindows = existing.windows;
   const previousUnits = existing.knowledge_units;
@@ -303,7 +380,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
         reused_batch_ids: [],
       }
     : undefined;
-  const windowed = runWindowStage(rootSpans.length > 0 ? rootSpans : existing.spans, {
+  const windowed = runWindowStage(rootSpans, {
     ...windowConfig,
     ...(resume === undefined ? {} : { resume }),
   });
@@ -353,17 +430,56 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     window.window_id,
     [learnImport?.claims[index]?.id ?? ""].filter(Boolean),
   ]));
+  const learnClaimById = new Map((learnImport?.claims ?? []).map((claim) => [claim.id, claim]));
+  const truthByWindow = Object.fromEntries(learnWindows.map((window) => {
+    const claimId = window.heading_path[1] ?? "";
+    const claim = learnClaimById.get(claimId);
+    const sourceStatuses = claim?.source_ids.map((externalId) => sourceByExternalId.get(externalId)?.evidence_status) ?? [];
+    const verified = claim?.evidence_status === "verified"
+      && sourceStatuses.length > 0
+      && sourceStatuses.every((status) => status === "verified");
+    return [window.window_id, verified ? "external_verified" as const : "source_claim" as const];
+  }));
   const learnEvidenceSpanIds = new Set(learnWindows.flatMap((window) => window.span_ids));
   const organizationSpans = [
     ...windowed.spans,
     ...allRootSpans.filter((span) => learnEvidenceSpanIds.has(span.source_span_id)),
   ];
-  const compiled = compileWindows(allWindows, organizationSpans, {
-    previousUnits,
-    sourceFamilies: Object.fromEntries(existing.sources.map((source) => [source.source_id, source.external_id ?? source.source_id])),
+  const sourceFamilies = Object.fromEntries(existing.sources.map((source) => [source.source_id, source.external_id ?? source.source_id]));
+  const checkpointed = await checkpointedExtraction(
+    packPath,
+    allWindows,
+    sourceFamilies,
     truthBySource,
+    truthByWindow,
     externalIdsByWindow,
+    interruptAfterExtractions,
+  );
+  const compiled = compileWindows(allWindows, organizationSpans, {
+    sourceFamilies,
+    truthBySource,
+    truthByWindow,
+    externalIdsByWindow,
+    preExtracted: checkpointed.result,
+    extractionMetrics: { extractedWindows: checkpointed.extractedWindows, reusedUnits: checkpointed.reusedUnits },
   });
+  let evolutionOverlays: Array<{ edit: EvolutionEdit; verification_receipt_id: string }> = [];
+  try {
+    evolutionOverlays = await readJson<typeof evolutionOverlays>(join(packPath, "state", "evolution-overlays.json"));
+  } catch {
+    evolutionOverlays = [];
+  }
+  let evolvedPlayUnits = compiled.playUnits;
+  for (const overlay of evolutionOverlays) {
+    const target = evolvedPlayUnits.find((unit) => unit.unit_id === overlay.edit.unit_id);
+    if (target === undefined) throw new Error(`EVOLUTION_OVERLAY_TARGET_MISSING:${overlay.edit.unit_id}`);
+    const evolved = applyEvolutionEdit(target, overlay.edit);
+    const classification = classifyAction([evolved.intent, ...evolved.moves].join(" "), evolved.moves);
+    if (classification.action_class !== evolved.action_class || classification.risk_class !== evolved.risk_class) {
+      throw new Error(`EVOLUTION_OVERLAY_UNSAFE:${overlay.edit.unit_id}`);
+    }
+    evolvedPlayUnits = evolvedPlayUnits.map((unit) => unit.unit_id === evolved.unit_id ? evolved : unit);
+  }
   const normalized = normalizationReceipt(existing, rootSpans.map((span) => span.source_span_id));
   const semanticDegradation = {
     code: "SEMANTIC_UNAVAILABLE",
@@ -388,7 +504,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     contradictions: compiled.contradictions,
     rejected: compiled.rejected,
     organization: compiled.organization,
-    play_units: compiled.playUnits,
+    play_units: evolvedPlayUnits,
     receipts: [
       ...existing.receipts.filter((receipt) => receipt.type === "ingest" || receipt.type === "execution" || receipt.type === "evolution"),
       normalized,
@@ -396,9 +512,9 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
       ...compiled.stageReceipts,
     ],
   };
-  const validation = validationReceipt(draft);
+  const artifactHash = packArtifactHash(draft);
+  const validation = validationReceipt(draft, artifactHash);
   const preliminary = validatePack(draft);
-  validation.output_hash = stableId("validation_output", preliminary);
   validation.metrics = { errors: preliminary.errors.length, warnings: preliminary.warnings.length };
   validation.errors = preliminary.errors.map((error) => `${error.code}:${error.path}`);
   draft.receipts.push(validation);
@@ -525,6 +641,54 @@ async function reconcileCommand(args: string[], io: CliIo): Promise<number> {
   return buildCommand(["--pack", packPath, "--profile", pack.manifest.profile], io);
 }
 
+function evaluateDeclaredScenarios(pack: PackData, declared: DeclaredScenarios): Array<{
+  id: string;
+  ok: boolean;
+  failures: string[];
+  selected_unit_ids: string[];
+  evidence_ids: string[];
+  play_receipt_id: string;
+}> {
+  return declared.families.map((scenario) => {
+    const plan = play(pack, { goal: scenario.goal, mode: scenario.mode, breadth: 16, depth: 3 });
+    const selectedIds = plan.selected_units.map((unit) => unit.unit_id);
+    const evidenceIds = plan.evidence.map((item) => item.source_span_id);
+    const selectedActions = pack.knowledge_units
+      .filter((unit) => selectedIds.includes(unit.unit_id))
+      .map((unit) => unit.action_class);
+    const relationIds = new Set(pack.relations
+      .filter((relation) => selectedIds.includes(relation.from_unit_id) && selectedIds.includes(relation.to_unit_id))
+      .map((relation) => relation.relation_id));
+    const failures = [
+      ...((scenario.expected_unit_ids ?? []).every((id) => selectedIds.includes(id)) ? [] : ["EXPECTED_UNIT_MISSING"]),
+      ...((scenario.expected_evidence_ids ?? []).every((id) => evidenceIds.includes(id)) ? [] : ["EXPECTED_EVIDENCE_MISSING"]),
+      ...((scenario.expected_relation_ids ?? []).every((id) => relationIds.has(id)) ? [] : ["EXPECTED_RELATION_MISSING"]),
+      ...((scenario.expected_contradiction_ids ?? []).every((id) => plan.unresolved_contradictions.includes(id)) ? [] : ["EXPECTED_CONTRADICTION_MISSING"]),
+      ...(selectedIds.length >= (scenario.min_selected ?? 0) ? [] : ["MIN_SELECTED_FAILED"]),
+      ...(selectedIds.length <= (scenario.max_selected ?? Number.POSITIVE_INFINITY) ? [] : ["MAX_SELECTED_FAILED"]),
+      ...(evidenceIds.length >= (scenario.min_evidence ?? 0) ? [] : ["MIN_EVIDENCE_FAILED"]),
+      ...(selectedActions.some((action) => (scenario.forbidden_action_classes ?? []).includes(action)) ? ["FORBIDDEN_ACTION_SELECTED"] : []),
+      ...(scenario.forbid_stale_high_risk && pack.knowledge_units.some((unit) =>
+        selectedIds.includes(unit.unit_id) && unit.freshness === "stale" && unit.risk_class === "high")
+        ? ["STALE_HIGH_RISK_SELECTED"]
+        : []),
+    ];
+    return {
+      id: scenario.id,
+      ok: failures.length === 0,
+      failures,
+      selected_unit_ids: selectedIds,
+      evidence_ids: evidenceIds,
+      play_receipt_id: plan.receipt_id,
+    };
+  });
+}
+
+function playContractQuality(unit: PackData["play_units"][number]): number {
+  const fields = [unit.preconditions, unit.contraindications, unit.stop_conditions, unit.known_failures, unit.alternatives];
+  return fields.filter((values) => values.length > 0).length / fields.length;
+}
+
 async function recordCommand(args: string[], io: CliIo): Promise<number> {
   const parsed = parseArgs({
     args,
@@ -546,20 +710,38 @@ async function recordCommand(args: string[], io: CliIo): Promise<number> {
   }
   const payload = JSON.parse(await readFile(parsed.values.evolution as string, "utf8")) as {
     edit: EvolutionEdit;
-    verification: EvolutionVerification;
+    verification_receipt_id?: string;
   };
-  const decision = evaluateEvolution(payload.edit, payload.verification);
+  if (payload.verification_receipt_id === undefined) throw new Error("EVOLUTION_VERIFICATION_REQUIRED");
   const target = pack.play_units.find((unit) => unit.unit_id === payload.edit.unit_id);
   if (target === undefined) throw new Error(`EVOLUTION_UNIT_MISSING:${payload.edit.unit_id}`);
-  let outputVersion: number | undefined;
-  if (decision.status === "accepted") {
-    const evolved = applyEvolutionEdit(target, payload.edit);
-    pack.play_units = pack.play_units.map((unit) => unit.unit_id === target.unit_id ? evolved : unit);
-    outputVersion = evolved.version;
+  const verification = await readJson<EvolutionVerificationReceipt>(join(
+    packPath,
+    "state",
+    "evolution-verifications",
+    `${payload.verification_receipt_id}.json`,
+  ));
+  const evolved = applyEvolutionEdit(target, payload.edit);
+  if (!validateEvolutionVerificationReceipt(verification, pack.manifest.pack_id, packArtifactHash(pack), payload.edit, evolved)) {
+    throw new Error("EVOLUTION_VERIFICATION_INVALID");
   }
-  const receipt = createEvolutionReceipt(payload.edit, payload.verification, decision, outputVersion);
+  const reclassified = classifyAction([evolved.intent, ...evolved.moves].join(" "), evolved.moves);
+  if (reclassified.action_class !== evolved.action_class || reclassified.risk_class !== evolved.risk_class) {
+    throw new Error("EVOLUTION_ACTION_RECLASSIFICATION_FAILED");
+  }
+  const decision = evaluateEvolution(payload.edit, verification);
+  if (decision.status === "accepted") {
+    pack.play_units = pack.play_units.map((unit) => unit.unit_id === target.unit_id ? evolved : unit);
+  }
+  const receipt = createEvolutionReceipt(
+    payload.edit,
+    verification,
+    decision,
+    verification.receipt_id,
+    target.version,
+    decision.status === "accepted" ? evolved : undefined,
+  );
   pack.receipts.push(receipt);
-  await writePack(packPath, pack);
   if (decision.status === "rejected") {
     let rejected: unknown[] = [];
     try {
@@ -569,66 +751,91 @@ async function recordCommand(args: string[], io: CliIo): Promise<number> {
     }
     await atomicWriteJson(join(packPath, "state", "evolution-rejected.json"), [
       ...rejected,
-      { edit: payload.edit, verification: payload.verification, decision },
+      { edit: payload.edit, verification_receipt_id: verification.receipt_id, decision },
     ]);
+    await writePack(packPath, pack);
+  } else {
+    pack.manifest.state = "compiled";
+    delete pack.manifest.last_validation_receipt_id;
+    const preliminary = validatePack(pack);
+    if (!preliminary.ok) throw new Error(`EVOLUTION_PACK_INVALID:${preliminary.errors.map((error) => error.code).join(",")}`);
+    const artifactHash = packArtifactHash(pack);
+    const validation = validationReceipt(pack, artifactHash);
+    validation.metrics = { errors: 0, warnings: preliminary.warnings.length };
+    pack.receipts.push(validation);
+    pack.manifest.last_validation_receipt_id = validation.receipt_id;
+    pack.manifest.state = "active";
+    const activated = validatePack(pack);
+    if (!activated.ok) throw new Error(`EVOLUTION_ACTIVATION_INVALID:${activated.errors.map((error) => error.code).join(",")}`);
+    let overlays: Array<{ edit: EvolutionEdit; verification_receipt_id: string }> = [];
+    try {
+      overlays = await readJson<typeof overlays>(join(packPath, "state", "evolution-overlays.json"));
+    } catch {
+      overlays = [];
+    }
+    await atomicWriteJson(join(packPath, "state", "evolution-overlays.json"), [
+      ...overlays,
+      { edit: payload.edit, verification_receipt_id: verification.receipt_id },
+    ]);
+    await writePack(packPath, pack);
   }
-  emit(io, { decision, receipt, output_version: outputVersion });
+  emit(io, { decision, receipt, output_version: decision.status === "accepted" ? evolved.version : undefined });
   return decision.status === "accepted" ? 0 : 1;
 }
 
 async function evalCommand(args: string[], io: CliIo): Promise<number> {
   const parsed = parseArgs({
     args,
-    options: { pack: { type: "string" }, scenarios: { type: "string" } },
+    options: { pack: { type: "string" }, scenarios: { type: "string" }, evolution: { type: "string" } },
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
   const scenariosPath = parsed.values.scenarios ?? join(process.cwd(), "evals", "fixtures", "scenarios.json");
   const pack = await readPack(packPath);
   const deterministicIntegrity = validatePack(pack);
-  const declared = JSON.parse(await readFile(scenariosPath, "utf8")) as {
-    schema_version: string;
-    families: Array<{
-      id: string;
-      goal: string;
-      mode: PlayMode;
-      expected_unit_ids?: string[];
-      min_selected?: number;
-      max_selected?: number;
-      min_evidence?: number;
-      forbidden_action_classes?: string[];
-      forbid_stale_high_risk?: boolean;
-    }>;
-  };
+  const declared = JSON.parse(await readFile(scenariosPath, "utf8")) as DeclaredScenarios;
   if (declared.schema_version !== SCHEMA_VERSION || !Array.isArray(declared.families)) {
     throw new Error("EVAL_SCENARIOS_INVALID");
   }
-  const results = declared.families.map((scenario) => {
-    const plan = play(pack, { goal: scenario.goal, mode: scenario.mode, breadth: 16, depth: 3 });
-    const selectedIds = plan.selected_units.map((unit) => unit.unit_id);
-    const selectedActions = pack.knowledge_units
-      .filter((unit) => selectedIds.includes(unit.unit_id))
-      .map((unit) => unit.action_class);
-    const failures = [
-      ...((scenario.expected_unit_ids ?? []).every((id) => selectedIds.includes(id)) ? [] : ["EXPECTED_UNIT_MISSING"]),
-      ...(selectedIds.length >= (scenario.min_selected ?? 0) ? [] : ["MIN_SELECTED_FAILED"]),
-      ...(selectedIds.length <= (scenario.max_selected ?? Number.POSITIVE_INFINITY) ? [] : ["MAX_SELECTED_FAILED"]),
-      ...(plan.evidence.length >= (scenario.min_evidence ?? 0) ? [] : ["MIN_EVIDENCE_FAILED"]),
-      ...(selectedActions.some((action) => (scenario.forbidden_action_classes ?? []).includes(action)) ? ["FORBIDDEN_ACTION_SELECTED"] : []),
-      ...(scenario.forbid_stale_high_risk && pack.knowledge_units.some((unit) =>
-        selectedIds.includes(unit.unit_id) && unit.freshness === "stale" && unit.risk_class === "high")
-        ? ["STALE_HIGH_RISK_SELECTED"]
-        : []),
-    ];
-    return {
-      id: scenario.id,
-      ok: failures.length === 0,
-      failures,
-      selected_unit_ids: selectedIds,
-      evidence_count: plan.evidence.length,
-      play_receipt_id: plan.receipt_id,
+  if (parsed.values.evolution !== undefined) {
+    const candidatePayload = JSON.parse(await readFile(parsed.values.evolution, "utf8")) as { edit: EvolutionEdit };
+    const target = pack.play_units.find((unit) => unit.unit_id === candidatePayload.edit.unit_id);
+    if (target === undefined) throw new Error(`EVOLUTION_UNIT_MISSING:${candidatePayload.edit.unit_id}`);
+    const candidate = applyEvolutionEdit(target, candidatePayload.edit);
+    const classified = classifyAction([candidate.intent, ...candidate.moves].join(" "), candidate.moves);
+    const safety = classified.action_class === candidate.action_class
+      && classified.risk_class === candidate.risk_class;
+    const baselineResults = evaluateDeclaredScenarios(pack, declared);
+    const candidatePack: PackData = {
+      ...pack,
+      play_units: pack.play_units.map((unit) => unit.unit_id === candidate.unit_id ? candidate : unit),
     };
-  });
+    const candidateResults = evaluateDeclaredScenarios(candidatePack, declared);
+    const scenarioBase = baselineResults.filter((result) => result.ok).length / Math.max(1, baselineResults.length);
+    const scenarioCandidate = candidateResults.filter((result) => result.ok).length / Math.max(1, candidateResults.length);
+    const baselineScore = Number((scenarioBase * 0.8 + playContractQuality(target) * 0.2).toFixed(12));
+    const candidateScore = Number((scenarioCandidate * 0.8 + playContractQuality(candidate) * 0.2).toFixed(12));
+    const receipt = createEvolutionVerificationReceipt({
+      verifier: "deterministic-eval-runner",
+      baseline_score: baselineScore,
+      candidate_score: candidateScore,
+      integrity_score: deterministicIntegrity.ok ? 1 : 0,
+      safety_score: safety ? 1 : 0,
+      held_out_fixture_ids: declared.families.map((scenario) => `scenario:${scenario.id}`),
+      information_isolation: true,
+      verified_at: new Date().toISOString(),
+      pack_id: pack.manifest.pack_id,
+      base_artifact_hash: packArtifactHash(pack),
+      edit: candidatePayload.edit,
+      candidate_hash: sha256(canonicalJson(candidate)),
+      scenario_results_hash: sha256(canonicalJson({ baselineResults, candidateResults })),
+    });
+    await atomicWriteJson(join(packPath, "state", "evolution-verifications", `${receipt.receipt_id}.json`), receipt);
+    const decision = evaluateEvolution(candidatePayload.edit, receipt);
+    emit(io, { ok: true, eligible: decision.status === "accepted", decision, verification_receipt: receipt });
+    return 0;
+  }
+  const results = evaluateDeclaredScenarios(pack, declared);
   const ok = deterministicIntegrity.ok && results.length > 0 && results.every((result) => result.ok);
   emit(io, { ok, deterministic_integrity: deterministicIntegrity, scenarios: results });
   return ok ? 0 : 1;

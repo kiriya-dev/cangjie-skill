@@ -23,6 +23,15 @@ export interface EvolutionVerification {
   verified_at: string;
 }
 
+export interface EvolutionVerificationReceipt extends EvolutionVerification {
+  receipt_id: string;
+  pack_id: string;
+  base_artifact_hash: string;
+  edit: EvolutionEdit;
+  candidate_hash: string;
+  scenario_results_hash: string;
+}
+
 export interface EvolutionDecision {
   receipt_id: string;
   status: "accepted" | "rejected";
@@ -118,8 +127,12 @@ export function createEvolutionReceipt(
   edit: EvolutionEdit,
   verification: EvolutionVerification,
   decision: EvolutionDecision,
-  outputVersion?: number,
+  verificationReceiptId: string,
+  baseVersion: number,
+  resultUnit?: PlayUnit,
 ): StageReceipt {
+  const outputVersion = resultUnit?.version;
+  const resultHash = resultUnit === undefined ? undefined : sha256(canonicalJson(resultUnit));
   return {
     schema_version: SCHEMA_VERSION,
     receipt_id: decision.receipt_id,
@@ -128,7 +141,7 @@ export function createEvolutionReceipt(
     input_ids: [edit.unit_id, ...verification.held_out_fixture_ids],
     input_hash: sha256(canonicalJson({ edit, verification })),
     output_ids: decision.status === "accepted" ? [edit.unit_id] : [],
-    output_hash: stableId("evolution_output", { decision, outputVersion }),
+    output_hash: stableId("evolution_output", { decision, outputVersion, resultHash }),
     config_hash: stableId("evolution_config", { policy: "independent-held-out-v1" }),
     provider_snapshots: [{ provider: verification.verifier, version: "1", available: true }],
     degradation_flags: decision.status === "rejected"
@@ -144,7 +157,39 @@ export function createEvolutionReceipt(
       accepted: decision.status === "accepted" ? 1 : 0,
     },
     errors: decision.status === "rejected" ? [decision.reason] : [],
+    ...(resultUnit === undefined || outputVersion === undefined || resultHash === undefined ? {} : {
+      evolution: {
+        unit_id: edit.unit_id,
+        verification_receipt_id: verificationReceiptId,
+        base_version: baseVersion,
+        output_version: outputVersion,
+        result_hash: resultHash,
+      },
+    }),
   };
+}
+
+export function createEvolutionVerificationReceipt(input: Omit<EvolutionVerificationReceipt, "receipt_id">): EvolutionVerificationReceipt {
+  return {
+    ...input,
+    receipt_id: stableId("evolution_verification", input),
+  };
+}
+
+export function validateEvolutionVerificationReceipt(
+  receipt: EvolutionVerificationReceipt,
+  packId: string,
+  artifactHash: string,
+  edit: EvolutionEdit,
+  candidate: PlayUnit,
+): boolean {
+  const { receipt_id: _receiptId, ...identity } = receipt;
+  return receipt.receipt_id === stableId("evolution_verification", identity)
+    && receipt.pack_id === packId
+    && receipt.base_artifact_hash === artifactHash
+    && canonicalJson(receipt.edit) === canonicalJson(edit)
+    && receipt.candidate_hash === sha256(canonicalJson(candidate))
+    && validVerification(receipt);
 }
 
 export function createExecutionReceipt(observation: ExecutionObservation): StageReceipt {

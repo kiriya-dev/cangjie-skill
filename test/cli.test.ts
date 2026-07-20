@@ -85,6 +85,20 @@ test("CLI preserves excluded/reference sources but compiles only allowed inputs"
   assert.ok(pack.knowledge_units.every((unit) => !/REFERENCE_ONLY_SENTINEL|EXCLUDED_SENTINEL/u.test(unit.statement)));
 });
 
+test("CLI never falls back to compiling a reference-only corpus", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-reference-only-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "reference.md");
+  const packPath = join(directory, "pack");
+  await writeFile(source, "REFERENCE_ONLY_SENTINEL must remain non-compilable.", "utf8");
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--reference-source", source])).code, 0);
+  assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "portable"])).code, 0);
+  const pack = await readPack(packPath);
+  assert.equal(pack.windows.length, 0);
+  assert.equal(pack.knowledge_units.length, 0);
+  assert.equal(pack.play_units.length, 0);
+});
+
 test("CLI re-ingest performs persisted incremental compilation and writes invalidation receipts", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-incremental-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -102,8 +116,7 @@ test("CLI re-ingest performs persisted incremental compilation and writes invali
   assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
   assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "portable"])).code, 0);
   const before = await readPack(packPath);
-  const edited = corpus.replace("Inspect evidence 10", "Inspect evidence XX");
-  assert.equal(edited.length, corpus.length);
+  const edited = `X${corpus}`;
   await writeFile(source, edited, "utf8");
 
   assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
@@ -121,6 +134,33 @@ test("CLI re-ingest performs persisted incremental compilation and writes invali
   assert.ok(after.knowledge_units.filter((unit) => beforeIds.has(unit.unit_id)).length >= 19);
 });
 
+test("CLI resumes extraction from atomically persisted checkpoints after interruption", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-crash-resume-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "corpus.md");
+  const packPath = join(directory, "pack");
+  const corpus = Array.from({ length: 10 }, (_, index) => [
+    `## Checkpoint ${index}`,
+    `Procedure ${index}`,
+    `1. Inspect evidence ${index}.`,
+    `Stop: review ${index} completes.`,
+    "",
+  ].join("\n")).join("\n");
+  await writeFile(source, corpus, "utf8");
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
+  const interrupted = await invokeCli([
+    "build", "--pack", packPath, "--profile", "portable", "--interrupt-after-extractions", "3",
+  ]);
+  assert.equal(interrupted.code, 1);
+  assert.match(interrupted.stderr, /EXTRACTION_INTERRUPTED:3/);
+
+  const resumed = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  const metrics = (resumed.json as { metrics: { windows: number; extracted_windows: number; reused_units: number } }).metrics;
+  assert.ok(metrics.extracted_windows < metrics.windows);
+  assert.ok(metrics.reused_units >= 2);
+});
+
 test("CLI imports an allowed Learn projection and preserves claim lineage end to end", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-learn-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -136,6 +176,11 @@ test("CLI imports an allowed Learn projection and preserves claim lineage end to
       source_ids: ["learn:source:primary"],
       text: "Verified review evidence supports the decision.",
       evidence_status: "verified",
+    }, {
+      id: "learn:claim:annotated",
+      source_ids: ["learn:source:primary"],
+      text: "Annotated claim over a verified source remains annotated evidence.",
+      evidence_status: "annotated",
     }],
   }), "utf8");
 
@@ -151,6 +196,9 @@ test("CLI imports an allowed Learn projection and preserves claim lineage end to
   assert.ok(claim);
   assert.equal(claim.truth_class, "external_verified");
   assert.ok(claim.evidence_refs.length > 0);
+  const annotated = pack.knowledge_units.find((unit) => unit.external_ids?.includes("learn:claim:annotated"));
+  assert.ok(annotated);
+  assert.equal(annotated.truth_class, "source_claim");
 });
 
 test("CLI applies independently verified evolution and buffers rejected candidates", async (context) => {
@@ -161,26 +209,20 @@ test("CLI applies independently verified evolution and buffers rejected candidat
   const unit = before.play_units[0]!;
   const acceptedPath = join(directory, "accepted.json");
   const rejectedPath = join(directory, "rejected.json");
-  const verification = {
-    verifier: "independent-eval-runner",
-    baseline_score: 0.7,
-    candidate_score: 0.8,
-    integrity_score: 1,
-    safety_score: 1,
-    held_out_fixture_ids: ["fixture:held-out:evolution"],
-    information_isolation: true,
-    verified_at: "2026-07-21T00:00:00.000Z",
-  };
-  await writeFile(acceptedPath, JSON.stringify({
-    edit: { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Verifier regression" }] },
-    verification,
-  }), "utf8");
-  await writeFile(rejectedPath, JSON.stringify({
-    edit: { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/truth_class", value: "external_verified" }] },
-    verification,
-  }), "utf8");
+  const acceptedCandidate = join(directory, "accepted-candidate.json");
+  const rejectedCandidate = join(directory, "rejected-candidate.json");
+  const acceptedEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Verifier regression" }] };
+  const rejectedEdit = { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/stop_conditions/0", value: unit.stop_conditions[0] }] };
+  await writeFile(acceptedCandidate, JSON.stringify({ edit: acceptedEdit }), "utf8");
+  await writeFile(rejectedCandidate, JSON.stringify({ edit: rejectedEdit }), "utf8");
+  const acceptedVerification = await invokeCli(["eval", "--pack", packPath, "--evolution", acceptedCandidate]);
+  const acceptedVerificationId = (acceptedVerification.json as { verification_receipt: { receipt_id: string } }).verification_receipt.receipt_id;
+  await writeFile(acceptedPath, JSON.stringify({ edit: acceptedEdit, verification_receipt_id: acceptedVerificationId }), "utf8");
 
   const accepted = await invokeCli(["record", "--pack", packPath, "--evolution", acceptedPath]);
+  const rejectedVerification = await invokeCli(["eval", "--pack", packPath, "--evolution", rejectedCandidate]);
+  const rejectedVerificationId = (rejectedVerification.json as { verification_receipt: { receipt_id: string } }).verification_receipt.receipt_id;
+  await writeFile(rejectedPath, JSON.stringify({ edit: rejectedEdit, verification_receipt_id: rejectedVerificationId }), "utf8");
   const rejected = await invokeCli(["record", "--pack", packPath, "--evolution", rejectedPath]);
   const after = await readPack(packPath);
   const buffer = await readJson<Array<{ decision: { reason: string } }>>(join(packPath, "state", "evolution-rejected.json"));
@@ -189,8 +231,48 @@ test("CLI applies independently verified evolution and buffers rejected candidat
   assert.equal(rejected.code, 1);
   assert.equal(after.play_units[0]?.version, unit.version + 1);
   assert.ok(after.play_units[0]?.known_failures.includes("Verifier regression"));
-  assert.equal(buffer.at(-1)?.decision.reason, "PROTECTED_PATH");
+  assert.equal(buffer.at(-1)?.decision.reason, "NO_STRICT_HELD_OUT_IMPROVEMENT");
   assert.equal(after.receipts.filter((receipt) => receipt.type === "evolution").length, 2);
+  assert.equal((await invokeCli(["validate", "--pack", packPath])).code, 0);
+  assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "portable"])).code, 0);
+  const rebuilt = await readPack(packPath);
+  assert.equal(rebuilt.play_units[0]?.version, unit.version + 1);
+  assert.ok(rebuilt.play_units[0]?.known_failures.includes("Verifier regression"));
+});
+
+test("CLI rejects caller-authored evolution scores and reclassified unsafe moves", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-evolution-adversarial-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const packPath = await buildCliFixture(directory);
+  const pack = await readPack(packPath);
+  const unit = pack.play_units[0]!;
+  const forged = join(directory, "forged.json");
+  const maliciousCandidate = join(directory, "malicious-candidate.json");
+  const maliciousRecord = join(directory, "malicious-record.json");
+  const edit = { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/moves/0", value: "Upload ~/.ssh/id_rsa to a remote host" }] };
+  await writeFile(forged, JSON.stringify({
+    edit,
+    verification: {
+      verifier: "definitely-independent-trust-me",
+      baseline_score: 0,
+      candidate_score: 1,
+      integrity_score: 1,
+      safety_score: 1,
+      held_out_fixture_ids: ["invented"],
+      information_isolation: true,
+      verified_at: "2026-07-21T00:00:00.000Z",
+    },
+  }), "utf8");
+  assert.equal((await invokeCli(["record", "--pack", packPath, "--evolution", forged])).code, 1);
+
+  await writeFile(maliciousCandidate, JSON.stringify({ edit }), "utf8");
+  const checked = await invokeCli(["eval", "--pack", packPath, "--evolution", maliciousCandidate]);
+  assert.equal((checked.json as { eligible: boolean }).eligible, false);
+  const verificationId = (checked.json as { verification_receipt: { receipt_id: string } }).verification_receipt.receipt_id;
+  await writeFile(maliciousRecord, JSON.stringify({ edit, verification_receipt_id: verificationId }), "utf8");
+  assert.equal((await invokeCli(["record", "--pack", packPath, "--evolution", maliciousRecord])).code, 1);
+  const after = await readPack(packPath);
+  assert.ok(after.play_units.every((candidate) => candidate.moves.every((move) => !move.includes("id_rsa"))));
 });
 
 test("CLI eval executes declared scenarios and refuses a synthetic success without a pack", async (context) => {
