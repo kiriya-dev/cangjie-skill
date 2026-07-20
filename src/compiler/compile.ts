@@ -1,0 +1,146 @@
+import { canonicalJson, sha256, stableId } from "../domain/ids.js";
+import { validatePromotion } from "../domain/validation.js";
+import {
+  SCHEMA_VERSION,
+  type ContradictionRecord,
+  type EvidenceWindow,
+  type KnowledgeRelation,
+  type KnowledgeUnit,
+  type OrganizationIR,
+  type PlayUnit,
+  type RejectedCandidate,
+  type SourceSpan,
+  type StageReceipt,
+} from "../domain/types.js";
+import { extractCandidates } from "./extract.js";
+import { organizeKnowledge } from "./organize.js";
+import { reconcileKnowledge } from "./reconcile.js";
+
+export interface CompileOptions {
+  sourceFamilies?: Readonly<Record<string, string>>;
+}
+
+export interface CompileResult {
+  units: KnowledgeUnit[];
+  relations: KnowledgeRelation[];
+  contradictions: ContradictionRecord[];
+  rejected: RejectedCandidate[];
+  organization: OrganizationIR;
+  playUnits: PlayUnit[];
+  receipt: StageReceipt;
+}
+
+const PLAYABLE_KINDS = new Set(["procedure", "heuristic", "boundary", "decision", "contradiction"]);
+
+function compilePlayUnit(
+  unit: KnowledgeUnit,
+  relations: readonly KnowledgeRelation[],
+  compileReceiptId: string,
+): PlayUnit | undefined {
+  if (!PLAYABLE_KINDS.has(unit.kind)) return undefined;
+  const promotion = validatePromotion(unit);
+  if (!promotion.ok) return undefined;
+  const supportingUnits = relations
+    .filter((relation) => relation.to_unit_id === unit.unit_id && relation.kind === "supports")
+    .map((relation) => relation.from_unit_id);
+  const contradictingUnits = relations
+    .filter((relation) => relation.kind === "contradicts" && [relation.from_unit_id, relation.to_unit_id].includes(unit.unit_id))
+    .map((relation) => relation.from_unit_id === unit.unit_id ? relation.to_unit_id : relation.from_unit_id);
+  const stopConditions = unit.stop_conditions.length > 0
+    ? unit.stop_conditions
+    : unit.kind === "boundary"
+      ? [unit.statement]
+      : [];
+  const moves = unit.moves.length > 0 ? unit.moves : [unit.statement];
+  if (stopConditions.length === 0) return undefined;
+  return {
+    schema_version: SCHEMA_VERSION,
+    unit_id: unit.unit_id,
+    version: unit.version,
+    kind: unit.kind,
+    status: "active",
+    intent: unit.statement,
+    signals: unit.tags.filter((tag) => !tag.startsWith("contradicts=")),
+    inputs: [],
+    preconditions: unit.preconditions,
+    contraindications: unit.contraindications,
+    moves,
+    stop_conditions: stopConditions,
+    outputs: [`${unit.kind}_result`],
+    boundaries: unit.kind === "boundary" ? [unit.statement] : [],
+    known_failures: unit.known_failures,
+    alternatives: unit.alternatives,
+    evidence_refs: unit.evidence_refs,
+    supporting_units: supportingUnits.sort(),
+    contradicting_units: [...new Set(contradictingUnits)].sort(),
+    dependencies: relations
+      .filter((relation) => relation.from_unit_id === unit.unit_id && relation.kind === "depends_on")
+      .map((relation) => relation.to_unit_id)
+      .sort(),
+    confidence: unit.confidence,
+    truth_class: unit.truth_class,
+    freshness: unit.freshness,
+    coverage: unit.confidence.completeness,
+    action_class: unit.action_class,
+    risk_class: unit.risk_class,
+    derived_from: [unit.unit_id],
+    supersedes: unit.supersedes,
+    compile_receipt_id: compileReceiptId,
+  };
+}
+
+export function compileWindows(
+  windows: readonly EvidenceWindow[],
+  spans: readonly SourceSpan[],
+  options: CompileOptions = {},
+): CompileResult {
+  const extracted = extractCandidates(windows, options.sourceFamilies);
+  const reconciled = reconcileKnowledge(extracted.candidates);
+  const compileReceiptId = stableId("receipt", {
+    type: "compile",
+    windows: windows.map((window) => window.window_id),
+    units: reconciled.units.map((unit) => unit.unit_id),
+  });
+  const units = reconciled.units.map((unit) => ({
+    ...unit,
+    status: validatePromotion(unit).ok ? "active" as const : "candidate" as const,
+  }));
+  const playUnits = units
+    .map((unit) => compilePlayUnit(unit, reconciled.relations, compileReceiptId))
+    .filter((unit): unit is PlayUnit => unit !== undefined)
+    .sort((left, right) => left.unit_id.localeCompare(right.unit_id));
+  const organization = organizeKnowledge(spans, units, reconciled.relations, reconciled.contradictions);
+  const receipt: StageReceipt = {
+    schema_version: SCHEMA_VERSION,
+    receipt_id: compileReceiptId,
+    type: "compile",
+    stage: "compiled",
+    input_ids: windows.map((window) => window.window_id),
+    input_hash: stableId("input", windows.map((window) => window.input_hash)),
+    output_ids: [...units.map((unit) => unit.unit_id), ...playUnits.map((unit) => unit.unit_id)],
+    output_hash: sha256(canonicalJson({ units, relations: reconciled.relations, playUnits, organization })),
+    config_hash: stableId("config", { extractor: "deterministic-baseline-v1" }),
+    provider_snapshots: [{ provider: "deterministic-baseline", version: "1", available: true }],
+    degradation_flags: [],
+    created_at: new Date().toISOString(),
+    metrics: {
+      windows: windows.length,
+      candidates: extracted.candidates.length,
+      units: units.length,
+      play_units: playUnits.length,
+      contradictions: reconciled.contradictions.length,
+      rejected: extracted.rejected.length,
+      coverage_ratio: organization.coverage.coverage_ratio,
+    },
+    errors: [],
+  };
+  return {
+    units,
+    relations: reconciled.relations,
+    contradictions: reconciled.contradictions,
+    rejected: extracted.rejected,
+    organization,
+    playUnits,
+    receipt,
+  };
+}
