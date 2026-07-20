@@ -25,7 +25,15 @@ import { atomicWriteJson, readJson, readJsonl, readPack, writeJsonl, writePack }
 import { tokenize } from "./index/builtin-hybrid.js";
 import { importLearnProjection, toDeclaredSources, type LearnImport, type LearnProjection } from "./adapters/learn.js";
 import { play } from "./runtime/play.js";
-import { createExecutionReceipt, type ExecutionObservation } from "./runtime/record.js";
+import {
+  applyEvolutionEdit,
+  createEvolutionReceipt,
+  createExecutionReceipt,
+  evaluateEvolution,
+  type EvolutionEdit,
+  type EvolutionVerification,
+  type ExecutionObservation,
+} from "./runtime/record.js";
 
 export interface CliIo {
   stdout(value: string): void;
@@ -534,18 +542,52 @@ async function reconcileCommand(args: string[], io: CliIo): Promise<number> {
 async function recordCommand(args: string[], io: CliIo): Promise<number> {
   const parsed = parseArgs({
     args,
-    options: { pack: { type: "string" }, observation: { type: "string" } },
+    options: { pack: { type: "string" }, observation: { type: "string" }, evolution: { type: "string" } },
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
-  const observationPath = optionString(parsed.values.observation, "--observation");
-  const observation = JSON.parse(await readFile(observationPath, "utf8")) as ExecutionObservation;
-  const receipt = createExecutionReceipt(observation);
   const pack = await readPack(packPath);
+  if ((parsed.values.observation === undefined) === (parsed.values.evolution === undefined)) {
+    throw new Error("OPTION_EXCLUSIVE:--observation:--evolution");
+  }
+  if (parsed.values.observation !== undefined) {
+    const observation = JSON.parse(await readFile(parsed.values.observation, "utf8")) as ExecutionObservation;
+    const receipt = createExecutionReceipt(observation);
+    pack.receipts.push(receipt);
+    await writePack(packPath, pack);
+    emit(io, receipt);
+    return 0;
+  }
+  const payload = JSON.parse(await readFile(parsed.values.evolution as string, "utf8")) as {
+    edit: EvolutionEdit;
+    verification: EvolutionVerification;
+  };
+  const decision = evaluateEvolution(payload.edit, payload.verification);
+  const target = pack.play_units.find((unit) => unit.unit_id === payload.edit.unit_id);
+  if (target === undefined) throw new Error(`EVOLUTION_UNIT_MISSING:${payload.edit.unit_id}`);
+  let outputVersion: number | undefined;
+  if (decision.status === "accepted") {
+    const evolved = applyEvolutionEdit(target, payload.edit);
+    pack.play_units = pack.play_units.map((unit) => unit.unit_id === target.unit_id ? evolved : unit);
+    outputVersion = evolved.version;
+  }
+  const receipt = createEvolutionReceipt(payload.edit, payload.verification, decision, outputVersion);
   pack.receipts.push(receipt);
   await writePack(packPath, pack);
-  emit(io, receipt);
-  return 0;
+  if (decision.status === "rejected") {
+    let rejected: unknown[] = [];
+    try {
+      rejected = await readJson<unknown[]>(join(packPath, "state", "evolution-rejected.json"));
+    } catch {
+      rejected = [];
+    }
+    await atomicWriteJson(join(packPath, "state", "evolution-rejected.json"), [
+      ...rejected,
+      { edit: payload.edit, verification: payload.verification, decision },
+    ]);
+  }
+  emit(io, { decision, receipt, output_version: outputVersion });
+  return decision.status === "accepted" ? 0 : 1;
 }
 
 async function evalCommand(args: string[], io: CliIo): Promise<number> {

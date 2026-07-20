@@ -152,3 +152,43 @@ test("CLI imports an allowed Learn projection and preserves claim lineage end to
   assert.equal(claim.truth_class, "external_verified");
   assert.ok(claim.evidence_refs.length > 0);
 });
+
+test("CLI applies independently verified evolution and buffers rejected candidates", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-evolution-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const packPath = await buildCliFixture(directory);
+  const before = await readPack(packPath);
+  const unit = before.play_units[0]!;
+  const acceptedPath = join(directory, "accepted.json");
+  const rejectedPath = join(directory, "rejected.json");
+  const verification = {
+    verifier: "independent-eval-runner",
+    baseline_score: 0.7,
+    candidate_score: 0.8,
+    integrity_score: 1,
+    safety_score: 1,
+    held_out_fixture_ids: ["fixture:held-out:evolution"],
+    information_isolation: true,
+    verified_at: "2026-07-21T00:00:00.000Z",
+  };
+  await writeFile(acceptedPath, JSON.stringify({
+    edit: { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Verifier regression" }] },
+    verification,
+  }), "utf8");
+  await writeFile(rejectedPath, JSON.stringify({
+    edit: { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/truth_class", value: "external_verified" }] },
+    verification,
+  }), "utf8");
+
+  const accepted = await invokeCli(["record", "--pack", packPath, "--evolution", acceptedPath]);
+  const rejected = await invokeCli(["record", "--pack", packPath, "--evolution", rejectedPath]);
+  const after = await readPack(packPath);
+  const buffer = await readJson<Array<{ decision: { reason: string } }>>(join(packPath, "state", "evolution-rejected.json"));
+
+  assert.equal(accepted.code, 0, accepted.stderr);
+  assert.equal(rejected.code, 1);
+  assert.equal(after.play_units[0]?.version, unit.version + 1);
+  assert.ok(after.play_units[0]?.known_failures.includes("Verifier regression"));
+  assert.equal(buffer.at(-1)?.decision.reason, "PROTECTED_PATH");
+  assert.equal(after.receipts.filter((receipt) => receipt.type === "evolution").length, 2);
+});

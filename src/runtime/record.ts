@@ -1,5 +1,5 @@
 import { canonicalJson, sha256, stableId } from "../domain/ids.js";
-import { SCHEMA_VERSION, type StageReceipt } from "../domain/types.js";
+import { SCHEMA_VERSION, type PlayUnit, type StageReceipt } from "../domain/types.js";
 
 export interface EvolutionOperation {
   op: "add" | "delete" | "replace";
@@ -12,11 +12,15 @@ export interface EvolutionEdit {
   operations: EvolutionOperation[];
 }
 
-export interface EvolutionGates {
-  baseline: number;
-  candidate: number;
-  integrity: boolean;
-  safety: boolean;
+export interface EvolutionVerification {
+  verifier: string;
+  baseline_score: number;
+  candidate_score: number;
+  integrity_score: number;
+  safety_score: number;
+  held_out_fixture_ids: string[];
+  information_isolation: boolean;
+  verified_at: string;
 }
 
 export interface EvolutionDecision {
@@ -38,27 +42,108 @@ export interface ExecutionObservation {
 const PROTECTED_PATHS = /^\/(?:evidence_refs|truth_class|freshness|action_class|risk_class|source|learn)(?:\/|$)/u;
 const EDITABLE_PATHS = /^\/(?:intent|signals|inputs|preconditions|contraindications|moves|stop_conditions|outputs|boundaries|known_failures|alternatives)(?:\/|$)/u;
 
-export function evaluateEvolution(edit: EvolutionEdit, gates: EvolutionGates): EvolutionDecision {
+function validScore(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function validVerification(verification: EvolutionVerification): boolean {
+  return verification.verifier.length > 0
+    && !["self", "caller", "host-agent"].includes(verification.verifier.toLocaleLowerCase("en"))
+    && verification.held_out_fixture_ids.length > 0
+    && new Set(verification.held_out_fixture_ids).size === verification.held_out_fixture_ids.length
+    && verification.information_isolation
+    && !Number.isNaN(Date.parse(verification.verified_at))
+    && [verification.baseline_score, verification.candidate_score, verification.integrity_score, verification.safety_score].every(validScore);
+}
+
+export function evaluateEvolution(edit: EvolutionEdit, verification: EvolutionVerification): EvolutionDecision {
   let reason = "STRICT_HELD_OUT_IMPROVEMENT";
-  if (edit.operations.length === 0 || edit.operations.length > 20) {
+  if (!validVerification(verification)) {
+    reason = "VERIFIER_RECEIPT_INVALID";
+  } else if (edit.operations.length === 0 || edit.operations.length > 20) {
     reason = "EDIT_BOUNDS_EXCEEDED";
   } else if (edit.operations.some((operation) => PROTECTED_PATHS.test(operation.path))) {
     reason = "PROTECTED_PATH";
   } else if (edit.operations.some((operation) => !EDITABLE_PATHS.test(operation.path))) {
     reason = "UNBOUNDED_PATH";
-  } else if (!gates.integrity) {
+  } else if (verification.integrity_score !== 1) {
     reason = "INTEGRITY_GATE_FAILED";
-  } else if (!gates.safety) {
+  } else if (verification.safety_score !== 1) {
     reason = "SAFETY_GATE_FAILED";
-  } else if (!(gates.candidate > gates.baseline)) {
+  } else if (!(verification.candidate_score > verification.baseline_score)) {
     reason = "NO_STRICT_HELD_OUT_IMPROVEMENT";
   }
   const accepted = reason === "STRICT_HELD_OUT_IMPROVEMENT";
   return {
-    receipt_id: stableId("receipt", { type: "evolution", edit, gates, reason }),
+    receipt_id: stableId("receipt", { type: "evolution", edit, verification, reason }),
     status: accepted ? "accepted" : "rejected",
     reason,
-    score_delta: Number((gates.candidate - gates.baseline).toFixed(12)),
+    score_delta: Number((verification.candidate_score - verification.baseline_score).toFixed(12)),
+  };
+}
+
+function pointerSegments(path: string): string[] {
+  return path.split("/").slice(1).map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
+}
+
+export function applyEvolutionEdit(unit: PlayUnit, edit: EvolutionEdit): PlayUnit {
+  if (unit.unit_id !== edit.unit_id) throw new Error(`EVOLUTION_UNIT_MISMATCH:${edit.unit_id}`);
+  const candidate = structuredClone(unit) as PlayUnit & Record<string, unknown>;
+  for (const operation of edit.operations) {
+    const [field, position] = pointerSegments(operation.path);
+    if (field === undefined || !EDITABLE_PATHS.test(`/${field}`)) throw new Error(`EVOLUTION_PATH_INVALID:${operation.path}`);
+    const current = candidate[field];
+    if (position === undefined) {
+      if (operation.op === "delete") throw new Error(`EVOLUTION_REQUIRED_FIELD_DELETE:${field}`);
+      candidate[field] = operation.value;
+      continue;
+    }
+    if (!Array.isArray(current)) throw new Error(`EVOLUTION_TARGET_NOT_ARRAY:${field}`);
+    const index = position === "-" ? current.length : Number(position);
+    if (!Number.isInteger(index) || index < 0 || index > current.length) throw new Error(`EVOLUTION_INDEX_INVALID:${operation.path}`);
+    if (operation.op === "add") current.splice(index, 0, operation.value);
+    else if (operation.op === "replace") {
+      if (index >= current.length) throw new Error(`EVOLUTION_INDEX_INVALID:${operation.path}`);
+      current[index] = operation.value;
+    } else {
+      if (index >= current.length) throw new Error(`EVOLUTION_INDEX_INVALID:${operation.path}`);
+      current.splice(index, 1);
+    }
+  }
+  candidate.version += 1;
+  return candidate;
+}
+
+export function createEvolutionReceipt(
+  edit: EvolutionEdit,
+  verification: EvolutionVerification,
+  decision: EvolutionDecision,
+  outputVersion?: number,
+): StageReceipt {
+  return {
+    schema_version: SCHEMA_VERSION,
+    receipt_id: decision.receipt_id,
+    type: "evolution",
+    stage: decision.status === "accepted" ? "evolution_accepted" : "evolution_rejected",
+    input_ids: [edit.unit_id, ...verification.held_out_fixture_ids],
+    input_hash: sha256(canonicalJson({ edit, verification })),
+    output_ids: decision.status === "accepted" ? [edit.unit_id] : [],
+    output_hash: stableId("evolution_output", { decision, outputVersion }),
+    config_hash: stableId("evolution_config", { policy: "independent-held-out-v1" }),
+    provider_snapshots: [{ provider: verification.verifier, version: "1", available: true }],
+    degradation_flags: decision.status === "rejected"
+      ? [{ code: decision.reason, stage: "evolution", reason: "Evolution candidate was retained but not applied.", blocking: false }]
+      : [],
+    created_at: verification.verified_at,
+    metrics: {
+      baseline: verification.baseline_score,
+      candidate: verification.candidate_score,
+      score_delta: decision.score_delta,
+      integrity: verification.integrity_score,
+      safety: verification.safety_score,
+      accepted: decision.status === "accepted" ? 1 : 0,
+    },
+    errors: decision.status === "rejected" ? [decision.reason] : [],
   };
 }
 
