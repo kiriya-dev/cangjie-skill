@@ -23,6 +23,9 @@ export function reconcileKnowledge(candidates: readonly KnowledgeUnit[]): Reconc
       evidence_refs: evidenceRefs,
       source_family_ids: sourceFamilyIds,
       derived_from: [...new Set([...existing.derived_from, ...candidate.derived_from])].sort(),
+      ...((existing.external_ids ?? candidate.external_ids) === undefined ? {} : {
+        external_ids: [...new Set([...(existing.external_ids ?? []), ...(candidate.external_ids ?? [])])].sort(),
+      }),
       truth_class: sourceFamilyIds.length > 1 ? "corroborated" : "source_claim",
       confidence: {
         ...existing.confidence,

@@ -152,6 +152,7 @@ export interface KnowledgeUnit {
   risk_class: RiskClass;
   derived_from: string[];
   supersedes: string[];
+  external_ids?: string[];
 }
 
 export interface KnowledgeRelation {

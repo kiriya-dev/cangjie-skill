@@ -11,6 +11,7 @@ import {
   type RejectedCandidate,
   type SourceSpan,
   type StageReceipt,
+  type TruthClass,
 } from "../domain/types.js";
 import { extractCandidates } from "./extract.js";
 import { organizeKnowledge } from "./organize.js";
@@ -19,6 +20,8 @@ import { reconcileKnowledge } from "./reconcile.js";
 export interface CompileOptions {
   sourceFamilies?: Readonly<Record<string, string>>;
   previousUnits?: readonly KnowledgeUnit[];
+  truthBySource?: Readonly<Record<string, TruthClass>>;
+  externalIdsByWindow?: Readonly<Record<string, string[]>>;
 }
 
 export interface CompileResult {
@@ -102,7 +105,10 @@ export function compileWindows(
   );
   const reusedWindowIds = new Set(reusableUnits.flatMap((unit) => unit.derived_from));
   const windowsToExtract = windows.filter((window) => !reusedWindowIds.has(window.window_id));
-  const extracted = extractCandidates(windowsToExtract, options.sourceFamilies);
+  const extracted = extractCandidates(windowsToExtract, options.sourceFamilies, {
+    ...(options.truthBySource === undefined ? {} : { truthBySource: options.truthBySource }),
+    ...(options.externalIdsByWindow === undefined ? {} : { externalIdsByWindow: options.externalIdsByWindow }),
+  });
   const reconciled = reconcileKnowledge([
     ...reusableUnits.map((unit) => ({ ...unit, status: "candidate" as const })),
     ...extracted.candidates,

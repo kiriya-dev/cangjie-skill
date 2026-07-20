@@ -120,3 +120,35 @@ test("CLI re-ingest performs persisted incremental compilation and writes invali
   const beforeIds = new Set(before.knowledge_units.map((unit) => unit.unit_id));
   assert.ok(after.knowledge_units.filter((unit) => beforeIds.has(unit.unit_id)).length >= 19);
 });
+
+test("CLI imports an allowed Learn projection and preserves claim lineage end to end", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-learn-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "material.md");
+  const projection = join(directory, "projection.json");
+  const packPath = join(directory, "pack");
+  await writeFile(source, "Primary source material.\n", "utf8");
+  await writeFile(projection, JSON.stringify({
+    state: "verified",
+    sources: [{ id: "learn:source:primary", path: source, evidence_status: "verified" }],
+    claims: [{
+      id: "learn:claim:review",
+      source_ids: ["learn:source:primary"],
+      text: "Verified review evidence supports the decision.",
+      evidence_status: "verified",
+    }],
+  }), "utf8");
+
+  const ingest = await invokeCli(["ingest", "--pack", packPath, "--learn-projection", projection]);
+  const build = await invokeCli(["build", "--pack", packPath, "--profile", "learn"]);
+  const pack = await readPack(packPath);
+
+  assert.equal(ingest.code, 0, ingest.stderr);
+  assert.equal(build.code, 0, build.stderr);
+  assert.equal(pack.sources[0]?.external_id, "learn:source:primary");
+  assert.equal(pack.sources[0]?.evidence_status, "verified");
+  const claim = pack.knowledge_units.find((unit) => unit.external_ids?.includes("learn:claim:review"));
+  assert.ok(claim);
+  assert.equal(claim.truth_class, "external_verified");
+  assert.ok(claim.evidence_refs.length > 0);
+});

@@ -5,6 +5,7 @@ import {
   type EvidenceWindow,
   type KnowledgeUnit,
   type RejectedCandidate,
+  type TruthClass,
   type UnitKind,
 } from "../domain/types.js";
 
@@ -20,6 +21,11 @@ const LENS = /^(claim|boundary|case|metric|decision|question|concept|heuristic)\
 export interface ExtractionResult {
   candidates: KnowledgeUnit[];
   rejected: RejectedCandidate[];
+}
+
+export interface ExtractionMetadata {
+  truthBySource?: Readonly<Record<string, TruthClass>>;
+  externalIdsByWindow?: Readonly<Record<string, string[]>>;
 }
 
 function normalizeStatement(value: string): string {
@@ -62,6 +68,7 @@ function keywords(value: string): string[] {
 export function extractCandidates(
   windows: readonly EvidenceWindow[],
   sourceFamilies: Readonly<Record<string, string>> = {},
+  metadata: ExtractionMetadata = {},
 ): ExtractionResult {
   const candidates: KnowledgeUnit[] = [];
   const rejected: RejectedCandidate[] = [];
@@ -108,6 +115,8 @@ export function extractCandidates(
       : { statement: normalized };
     const unitId = stableId("unit", { kind, contract: contractIdentity });
     const sourceFamily = sourceFamilies[window.source_id] ?? window.source_id;
+    const truthClass = metadata.truthBySource?.[window.source_id] ?? "source_claim";
+    const externalIds = metadata.externalIdsByWindow?.[window.window_id];
     const completeness = kind === "procedure"
       ? [moves.length > 0, preconditions.length > 0, stopConditions.length > 0].filter(Boolean).length / 3
       : 1;
@@ -123,8 +132,8 @@ export function extractCandidates(
       normalized_statement: normalized,
       evidence_refs: [...window.span_ids],
       source_family_ids: [sourceFamily],
-      truth_class: "source_claim",
-      freshness: "unknown",
+      truth_class: truthClass,
+      freshness: truthClass === "external_verified" ? "current" : "unknown",
       confidence: { source_support: 1, source_diversity: 1, completeness },
       tags: [
         ...keywords(statement),
@@ -145,6 +154,7 @@ export function extractCandidates(
       risk_class: action.risk_class,
       derived_from: [window.window_id],
       supersedes: [],
+      ...(externalIds === undefined || externalIds.length === 0 ? {} : { external_ids: [...externalIds] }),
     });
 
     for (const line of lines) {
@@ -166,8 +176,8 @@ export function extractCandidates(
         normalized_statement: lensNormalized,
         evidence_refs: [...window.span_ids],
         source_family_ids: [sourceFamily],
-        truth_class: "source_claim",
-        freshness: "unknown",
+        truth_class: truthClass,
+        freshness: truthClass === "external_verified" ? "current" : "unknown",
         confidence: { source_support: 1, source_diversity: 1, completeness: 1 },
         tags: [...keywords(lensStatement), ...lensAction.signals.map((signal) => `action=${signal}`)],
         compiler_pass: `lens:${lensKind}`,
@@ -183,6 +193,7 @@ export function extractCandidates(
         risk_class: lensAction.risk_class,
         derived_from: [window.window_id],
         supersedes: [],
+        ...(externalIds === undefined || externalIds.length === 0 ? {} : { external_ids: [...externalIds] }),
       });
     }
   }

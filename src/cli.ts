@@ -9,7 +9,7 @@ import { compileWindows } from "./compiler/compile.js";
 import { computeInvalidation, type DependencyGraph } from "./compiler/invalidation.js";
 import { inventorySources } from "./compiler/inventory.js";
 import { runWindowStage, windowStageReceipt } from "./compiler/pipeline.js";
-import { stableId } from "./domain/ids.js";
+import { sha256, stableId } from "./domain/ids.js";
 import { validatePack } from "./domain/validation.js";
 import {
   COMPILER_VERSION,
@@ -23,6 +23,7 @@ import {
 } from "./domain/types.js";
 import { atomicWriteJson, readJson, readJsonl, readPack, writeJsonl, writePack } from "./io/pack-store.js";
 import { tokenize } from "./index/builtin-hybrid.js";
+import { importLearnProjection, toDeclaredSources, type LearnImport, type LearnProjection } from "./adapters/learn.js";
 import { play } from "./runtime/play.js";
 import { createExecutionReceipt, type ExecutionObservation } from "./runtime/record.js";
 
@@ -90,15 +91,22 @@ async function ingestCommand(args: string[], io: CliIo): Promise<number> {
       source: { type: "string", multiple: true },
       "reference-source": { type: "string", multiple: true },
       "exclude-source": { type: "string", multiple: true },
+      "learn-projection": { type: "string" },
       name: { type: "string" },
     },
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
+  let learnImport: LearnImport | undefined;
+  if (parsed.values["learn-projection"] !== undefined) {
+    const projection = JSON.parse(await readFile(parsed.values["learn-projection"], "utf8")) as LearnProjection;
+    learnImport = importLearnProjection(projection);
+  }
   const sources = [
     ...(parsed.values.source ?? []).map((path) => ({ path, allowedUse: "compile" as const })),
     ...(parsed.values["reference-source"] ?? []).map((path) => ({ path, allowedUse: "reference_only" as const })),
     ...(parsed.values["exclude-source"] ?? []).map((path) => ({ path, allowedUse: "excluded" as const })),
+    ...(learnImport === undefined ? [] : toDeclaredSources(learnImport)),
   ];
   if (sources.length === 0) throw new Error("OPTION_REQUIRED:--source");
   const inventory = await inventorySources(sources);
@@ -137,6 +145,9 @@ async function ingestCommand(args: string[], io: CliIo): Promise<number> {
     receipts: [...(previous?.receipts.filter((receipt) => receipt.type !== "ingest") ?? []), inventory.receipt],
   };
   await writePack(packPath, pack);
+  if (learnImport !== undefined) {
+    await atomicWriteJson(join(packPath, "state", "learn-import.json"), learnImport);
+  }
   await atomicWriteJson(join(packPath, "state", "pipeline.json"), {
     schema_version: SCHEMA_VERSION,
     pack_id: pack.manifest.pack_id,
@@ -288,8 +299,63 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     ...windowConfig,
     ...(resume === undefined ? {} : { resume }),
   });
+  let learnImport: LearnImport | undefined;
+  try {
+    learnImport = await readJson<LearnImport>(join(packPath, "state", "learn-import.json"));
+  } catch {
+    learnImport = undefined;
+  }
+  const sourceByExternalId = new Map(existing.sources
+    .filter((source) => source.external_id !== undefined)
+    .map((source) => [source.external_id as string, source]));
+  const rootSpansBySource = new Map(rootSpans.map((span) => [span.source_id, span]));
+  const learnWindows = (learnImport?.claims ?? []).flatMap((claim, index) => {
+    const claimSources = claim.source_ids
+      .map((externalId) => sourceByExternalId.get(externalId))
+      .filter((source): source is PackData["sources"][number] => source !== undefined);
+    const claimSpans = claimSources
+      .map((source) => rootSpansBySource.get(source.source_id))
+      .filter((span): span is PackData["spans"][number] => span !== undefined);
+    const primary = claimSources[0];
+    if (primary === undefined || claimSpans.length === 0) return [];
+    const contextHeader = `Learn claim: ${claim.id}`;
+    const text = `${contextHeader}\n\n${claim.text}`;
+    const windowId = stableId("window", { learnClaimId: claim.id, text: claim.text, spans: claimSpans.map((span) => span.source_span_id) });
+    return [{
+      schema_version: SCHEMA_VERSION,
+      window_id: windowId,
+      source_id: primary.source_id,
+      span_ids: claimSpans.map((span) => span.source_span_id),
+      heading_path: ["Learn projection", claim.id],
+      context_header: contextHeader,
+      text,
+      text_hash: sha256(text),
+      input_hash: stableId("input", { claim: claim.id, sources: claim.source_ids, text: claim.text }),
+      batch_id: stableId("batch", { stage: "learn", claim: claim.id }),
+      ordinal: windowed.windows.length + index,
+    }];
+  });
+  const allWindows = [...windowed.windows, ...learnWindows];
   const windowReceipt = windowStageReceipt(windowed, windowConfig);
-  const compiled = compileWindows(windowed.windows, windowed.spans, { previousUnits });
+  const truthBySource = Object.fromEntries(existing.sources.map((source) => [
+    source.source_id,
+    source.evidence_status === "verified" ? "external_verified" as const : "source_claim" as const,
+  ]));
+  const externalIdsByWindow = Object.fromEntries(learnWindows.map((window, index) => [
+    window.window_id,
+    [learnImport?.claims[index]?.id ?? ""].filter(Boolean),
+  ]));
+  const learnEvidenceSpanIds = new Set(learnWindows.flatMap((window) => window.span_ids));
+  const organizationSpans = [
+    ...windowed.spans,
+    ...allRootSpans.filter((span) => learnEvidenceSpanIds.has(span.source_span_id)),
+  ];
+  const compiled = compileWindows(allWindows, organizationSpans, {
+    previousUnits,
+    sourceFamilies: Object.fromEntries(existing.sources.map((source) => [source.source_id, source.external_id ?? source.source_id])),
+    truthBySource,
+    externalIdsByWindow,
+  });
   const normalized = normalizationReceipt(existing, rootSpans.map((span) => span.source_span_id));
   const semanticDegradation = {
     code: "SEMANTIC_UNAVAILABLE",
@@ -308,7 +374,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     },
     sources: existing.sources,
     spans: [...allRootSpans, ...windowed.spans],
-    windows: windowed.windows,
+    windows: allWindows,
     knowledge_units: compiled.units,
     relations: compiled.relations,
     contradictions: compiled.contradictions,
@@ -338,10 +404,10 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     combinedGraph[input] = [...new Set([...(combinedGraph[input] ?? []), ...outputs])].sort();
   }
   const beforeWindowIds = new Set(previousWindows.map((window) => window.window_id));
-  const afterWindowIds = new Set(windowed.windows.map((window) => window.window_id));
+  const afterWindowIds = new Set(allWindows.map((window) => window.window_id));
   const changedWindowNodes = [
     ...previousWindows.filter((window) => !afterWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
-    ...windowed.windows.filter((window) => !beforeWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
+    ...allWindows.filter((window) => !beforeWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
   ];
   const invalidation = computeInvalidation(combinedGraph, changedWindowNodes);
   let invalidations: ReturnType<typeof computeInvalidation>[] = [];

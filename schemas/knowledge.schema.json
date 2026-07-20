@@ -31,7 +31,8 @@
     "action_class": { "$ref": "#/$defs/actionClass" },
     "risk_class": { "$ref": "#/$defs/riskClass" },
     "derived_from": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^window_[0-9a-f]{24}$" } },
-    "supersedes": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" } }
+    "supersedes": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" } },
+    "external_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
   },
   "$defs": {
     "strings": { "type": "array", "items": { "type": "string" } },
