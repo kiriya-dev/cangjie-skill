@@ -85,7 +85,9 @@ export function play(pack: PackData, request: PlayRequest): PlayPlan {
     ? expandGraph(pack, lexical, depth, eligibleIds, breadth)
     : lexical.slice(0, breadth);
   const units = selectedKnowledge(pack, candidates);
-  const selectedPlay = pack.play_units.filter((unit) => candidates.some((candidate) => candidate.unit_id === unit.unit_id));
+  const selectedPlay = pack.play_units.filter((unit) =>
+    unit.status === "active"
+    && candidates.some((candidate) => candidate.unit_id === unit.unit_id));
   const evidence = evidenceFor(pack, units);
   const relevantUnitIds = new Set(units.map((unit) => unit.unit_id));
   const relevantContradictions = pack.contradictions.filter((contradiction) =>

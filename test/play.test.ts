@@ -264,6 +264,17 @@ test("active declarative Knowledge remains retrievable without a procedural Play
   assert.ok(plan.evidence.some((item) => item.source_span_id === "span_review"));
 });
 
+test("inactive Play projections cannot contribute executable contract fields", () => {
+  const pack = fixturePack();
+  pack.play_units.forEach((unit) => { unit.status = "retired"; });
+
+  const plan = play(pack, { goal: "review evidence", mode: "locate" });
+
+  assert.ok(plan.selected_units.some((unit) => unit.unit_id === "unit_review"));
+  assert.deepEqual(plan.moves, []);
+  assert.deepEqual(plan.stop_conditions, []);
+});
+
 test("the shared Play runtime rejects a pack that is not active", () => {
   const pack = fixturePack();
   pack.manifest.state = "inventoried";

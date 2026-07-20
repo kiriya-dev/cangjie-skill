@@ -59,10 +59,11 @@ export function compileWindows(
   });
   const extractedWindowCount = options.extractionMetrics?.extractedWindows ?? windowsToExtract.length;
   const reusedUnitCount = options.extractionMetrics?.reusedUnits ?? reusableUnits.length;
-  const reconciled = reconcileKnowledge([
+  const reconciliationInputs: KnowledgeUnit[] = [
     ...reusableUnits.map((unit) => ({ ...unit, status: "candidate" as const })),
     ...extracted.candidates,
-  ]);
+  ];
+  const reconciled = reconcileKnowledge(reconciliationInputs);
   const now = new Date().toISOString();
   const stageReceipt = (
     stage: string,
@@ -100,22 +101,25 @@ export function compileWindows(
       reused_units: reusedUnitCount,
     },
   );
-  const reconciliationReceipt = stageReceipt(
-    "reconciled",
-    "reconciliation",
-    [...reusableUnits, ...extracted.candidates].map((unit) => unit.unit_id),
-    [
-      ...reconciled.units.map((unit) => unit.unit_id),
-      ...reconciled.relations.map((relation) => relation.relation_id),
-      ...reconciled.contradictions.map((item) => item.contradiction_id),
-    ],
-    reconciled,
-    {
-      units: reconciled.units.length,
-      relations: reconciled.relations.length,
-      contradictions: reconciled.contradictions.length,
-    },
-  );
+  const reconciliationReceipt = {
+    ...stageReceipt(
+      "reconciled",
+      "reconciliation",
+      reconciliationInputs.map((unit) => unit.unit_id),
+      [
+        ...reconciled.units.map((unit) => unit.unit_id),
+        ...reconciled.relations.map((relation) => relation.relation_id),
+        ...reconciled.contradictions.map((item) => item.contradiction_id),
+      ],
+      reconciled,
+      {
+        units: reconciled.units.length,
+        relations: reconciled.relations.length,
+        contradictions: reconciled.contradictions.length,
+      },
+    ),
+    input_hash: sha256(canonicalJson(reconciliationInputs)),
+  };
   const compileReceiptId = stableId("receipt", {
     type: "compile",
     windows: windows.map((window) => window.window_id),

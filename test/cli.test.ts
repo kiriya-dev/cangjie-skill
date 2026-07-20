@@ -238,6 +238,7 @@ test("CLI imports an allowed Learn projection and preserves claim lineage end to
   const annotated = pack.knowledge_units.find((unit) => unit.external_ids?.includes("learn:claim:annotated"));
   assert.ok(annotated);
   assert.equal(annotated.truth_class, "source_claim");
+  const originalReconciliation = pack.receipts.find((receipt) => receipt.stage === "reconciled")!;
 
   const upgradedProjection = JSON.parse(await readFile(projection, "utf8")) as {
     claims: Array<{ id: string; evidence_status: "annotated" | "verified" }>;
@@ -247,9 +248,12 @@ test("CLI imports an allowed Learn projection and preserves claim lineage end to
   assert.equal((await invokeCli(["ingest", "--pack", packPath, "--learn-projection", projection])).code, 0);
   assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "learn"])).code, 0);
   const rebuilt = await readPack(packPath);
+  const rebuiltReconciliation = rebuilt.receipts.find((receipt) => receipt.stage === "reconciled")!;
   const upgraded = rebuilt.knowledge_units.find((unit) => unit.external_ids?.includes("learn:claim:annotated"));
   assert.equal(upgraded?.truth_class, "external_verified");
   assert.equal(upgraded?.external_provenance?.[0]?.truth_class, "external_verified");
+  assert.deepEqual(rebuiltReconciliation.input_ids, originalReconciliation.input_ids);
+  assert.notEqual(rebuiltReconciliation.input_hash, originalReconciliation.input_hash);
 });
 
 test("CLI applies independently verified evolution and buffers rejected candidates", async (context) => {
@@ -352,6 +356,20 @@ test("CLI rejects caller-authored evolution scores and reclassified unsafe moves
   const bundled = await invokeCli(["eval", "--pack", packPath, "--evolution", bundledCandidate]);
   assert.equal((bundled.json as { eligible: boolean }).eligible, false);
   assert.equal((bundled.json as { decision: { reason: string } }).decision.reason, "INTEGRITY_GATE_FAILED");
+
+  const outputDeletionCandidate = join(directory, "output-deletion-candidate.json");
+  await writeFile(outputDeletionCandidate, JSON.stringify({
+    edit: {
+      unit_id: unit.unit_id,
+      operations: [
+        { op: "add", path: "/signals/-", value: "evolution-retrieval-proof-7349" },
+        { op: "delete", path: "/outputs/0" },
+      ],
+    },
+  }), "utf8");
+  const outputDeletion = await invokeCli(["eval", "--pack", packPath, "--evolution", outputDeletionCandidate]);
+  assert.equal((outputDeletion.json as { eligible: boolean }).eligible, false);
+  assert.equal((outputDeletion.json as { decision: { reason: string } }).decision.reason, "INTEGRITY_GATE_FAILED");
 
   await writeFile(join(packPath, "state", "evolution-overlays.json"), JSON.stringify([{
     edit: bundledEdit,

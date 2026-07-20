@@ -54,14 +54,7 @@ export interface ExecutionObservation {
 }
 
 const PROTECTED_PATHS = /^\/(?:evidence_refs|truth_class|freshness|action_class|risk_class|source|learn)(?:\/|$)/u;
-const EDITABLE_PATHS = /^\/(?:intent|signals|inputs|preconditions|contraindications|moves|stop_conditions|outputs|boundaries|known_failures|alternatives)(?:\/|$)/u;
-const MONOTONIC_CONTRACT_FIELDS = new Set([
-  "preconditions",
-  "contraindications",
-  "moves",
-  "stop_conditions",
-  "boundaries",
-]);
+const EDITABLE_PATHS = /^\/(?:signals|inputs|preconditions|contraindications|moves|stop_conditions|outputs|boundaries|known_failures|alternatives)(?:\/|$)/u;
 const IMMUTABLE_PLAY_FIELDS: Array<keyof PlayUnit> = [
   "schema_version",
   "unit_id",
@@ -93,6 +86,7 @@ const STRING_ARRAY_FIELDS: Array<keyof PlayUnit> = [
   "known_failures",
   "alternatives",
 ];
+const APPEND_ONLY_CONTRACT_FIELDS = new Set<string>(STRING_ARRAY_FIELDS);
 
 export interface EvolutionCandidateValidation {
   ok: boolean;
@@ -134,7 +128,7 @@ export function validateEvolutionCandidate(
   }
   for (const operation of edit.operations) {
     const [field, position] = pointerSegments(operation.path);
-    if (field !== undefined && MONOTONIC_CONTRACT_FIELDS.has(field)
+    if (field !== undefined && APPEND_ONLY_CONTRACT_FIELDS.has(field)
       && (operation.op !== "add" || position !== "-")) {
       integrityReasons.push(`BEHAVIORAL_CONTRACT_WEAKENED:${operation.path}`);
     }
