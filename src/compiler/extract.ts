@@ -14,6 +14,8 @@ const HEURISTIC = /\bif\b.+\bthen\b|当.+时.+(?:应|则)|优先|通常/iu;
 const CASE = /\b(?:example|case|for instance)\b|例如|案例/iu;
 const METRIC = /\b\d+(?:\.\d+)?%|\bmetric\b|阈值|指标/iu;
 const QUESTION = /\?\s*$|？\s*$/u;
+const METADATA = /^(?:precondition|stop|contraindication|alternative|failure|contradicts|depends\s+on|precedes|supports|claim|boundary|case|metric|decision|question|concept|heuristic)\s*:/iu;
+const LENS = /^(claim|boundary|case|metric|decision|question|concept|heuristic)\s*:\s*(.+)$/iu;
 
 export interface ExtractionResult {
   candidates: KnowledgeUnit[];
@@ -67,7 +69,7 @@ export function extractCandidates(
   for (const window of windows) {
     const body = sourceBody(window).trim();
     const lines = body.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
-    const statementLines = lines.filter((line) => !/^(?:precondition|stop|contraindication|alternative|failure|contradicts)\s*:/iu.test(line));
+    const statementLines = lines.filter((line) => !METADATA.test(line));
     const moves = lines
       .map((line) => /^\d+[.)]\s+(.+)$/u.exec(line)?.[1]?.trim())
       .filter((value): value is string => value !== undefined && value.length > 0);
@@ -81,6 +83,11 @@ export function extractCandidates(
     }
 
     const contradictionTargets = metadataValue(lines, /^contradicts\s*:\s*(.+)$/iu).map(normalizeStatement);
+    const typedRelationTargets = [
+      ...metadataValue(lines, /^depends\s+on\s*:\s*(.+)$/iu).map((target) => `relation:depends_on=${normalizeStatement(target)}`),
+      ...metadataValue(lines, /^precedes\s*:\s*(.+)$/iu).map((target) => `relation:precedes=${normalizeStatement(target)}`),
+      ...metadataValue(lines, /^supports\s*:\s*(.+)$/iu).map((target) => `relation:supports=${normalizeStatement(target)}`),
+    ];
     const preconditions = metadataValue(lines, /^(?:precondition|前提)\s*:\s*(.+)$/iu);
     const contraindications = metadataValue(lines, /^(?:contraindication|禁忌|不适用)\s*:\s*(.+)$/iu);
     const stopConditions = metadataValue(lines, /^(?:stop|停止条件|停止)\s*:\s*(.+)$/iu);
@@ -122,6 +129,7 @@ export function extractCandidates(
       tags: [
         ...keywords(statement),
         ...contradictionTargets.map((target) => `contradicts=${target}`),
+        ...typedRelationTargets,
         ...action.signals.map((signal) => `action=${signal}`),
       ],
       compiler_pass: kind === "procedure" ? "procedure" : "baseline-lens",
@@ -138,6 +146,45 @@ export function extractCandidates(
       derived_from: [window.window_id],
       supersedes: [],
     });
+
+    for (const line of lines) {
+      const lens = LENS.exec(line);
+      const lensKind = lens?.[1]?.toLocaleLowerCase("en") as UnitKind | undefined;
+      const lensStatement = lens?.[2]?.trim();
+      if (lensKind === undefined || lensStatement === undefined || lensStatement.length === 0) continue;
+      const lensNormalized = normalizeStatement(lensStatement);
+      const lensAction = classifyAction(lensStatement);
+      const lensId = stableId("unit", { kind: lensKind, contract: { statement: lensNormalized } });
+      candidates.push({
+        schema_version: SCHEMA_VERSION,
+        unit_id: lensId,
+        version: 1,
+        kind: lensKind,
+        status: "candidate",
+        title: lensStatement.slice(0, 80),
+        statement: lensStatement,
+        normalized_statement: lensNormalized,
+        evidence_refs: [...window.span_ids],
+        source_family_ids: [sourceFamily],
+        truth_class: "source_claim",
+        freshness: "unknown",
+        confidence: { source_support: 1, source_diversity: 1, completeness: 1 },
+        tags: [...keywords(lensStatement), ...lensAction.signals.map((signal) => `action=${signal}`)],
+        compiler_pass: `lens:${lensKind}`,
+        model_identity: "deterministic-baseline",
+        source_instruction: false,
+        preconditions: [],
+        contraindications: [],
+        moves: [],
+        stop_conditions: lensKind === "boundary" ? [lensStatement] : [],
+        known_failures: [],
+        alternatives: [],
+        action_class: lensAction.action_class,
+        risk_class: lensAction.risk_class,
+        derived_from: [window.window_id],
+        supersedes: [],
+      });
+    }
   }
 
   return { candidates, rejected };

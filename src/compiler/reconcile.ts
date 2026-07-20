@@ -36,8 +36,36 @@ export function reconcileKnowledge(candidates: readonly KnowledgeUnit[]): Reconc
   const relations: KnowledgeRelation[] = [];
   const contradictions: ContradictionRecord[] = [];
   const byStatement = new Map(units.map((unit) => [unit.normalized_statement, unit]));
+  const byAlias = new Map<string, KnowledgeUnit[]>();
+  for (const unit of units) {
+    for (const alias of new Set([unit.normalized_statement, unit.title.normalize("NFKC").toLocaleLowerCase("en").replace(/[\p{P}\p{S}]+/gu, " ").replace(/\s+/gu, " ").trim()])) {
+      byAlias.set(alias, [...(byAlias.get(alias) ?? []), unit]);
+    }
+  }
 
   for (const unit of units) {
+    const typedTargets = unit.tags
+      .map((tag) => /^relation:(depends_on|precedes|supports)=(.+)$/u.exec(tag))
+      .filter((match): match is RegExpExecArray => match !== null);
+    for (const match of typedTargets) {
+      const kind = match[1] as "depends_on" | "precedes" | "supports";
+      const target = match[2] ?? "";
+      for (const other of byAlias.get(target) ?? []) {
+        if (other.unit_id === unit.unit_id) continue;
+        const relationId = stableId("relation", { kind, from: unit.unit_id, to: other.unit_id });
+        if (relations.some((relation) => relation.relation_id === relationId)) continue;
+        relations.push({
+          schema_version: unit.schema_version,
+          relation_id: relationId,
+          kind,
+          from_unit_id: unit.unit_id,
+          to_unit_id: other.unit_id,
+          evidence_refs: [...new Set([...unit.evidence_refs, ...other.evidence_refs])].sort(),
+          confidence: 1,
+          derived: false,
+        });
+      }
+    }
     const targets = unit.tags
       .filter((tag) => tag.startsWith("contradicts="))
       .map((tag) => tag.slice("contradicts=".length));

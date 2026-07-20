@@ -109,3 +109,43 @@ test("same-titled procedures with opposite moves remain separate variants", () =
   assert.ok(result.units.every((unit) => unit.source_family_ids.length === 1));
   assert.ok(result.units.every((unit) => unit.truth_class !== "corroborated"));
 });
+
+test("compiler emits multiple semantic lenses and resolves typed multi-hop relations", () => {
+  const inspect = [
+    "Inspect Evidence",
+    "Claim: Evidence must be inspected before review.",
+    "1. Inspect the source evidence.",
+    "Stop: inspection is recorded.",
+    "Precedes: Review Decision",
+  ].join("\n");
+  const review = [
+    "Review Decision",
+    "Boundary: Never publish stale evidence.",
+    "1. Record the review decision.",
+    "Stop: decision is recorded.",
+    "Depends on: Inspect Evidence",
+    "Precedes: Publish Result",
+  ].join("\n");
+  const publish = [
+    "Publish Result",
+    "1. Produce the approved result.",
+    "Stop: result is produced.",
+    "Depends on: Review Decision",
+  ].join("\n");
+  const result = compileWindows(
+    [window("inspect", inspect), window("review", review), window("publish", publish)],
+    [span("span_inspect", inspect), span("span_review", review), span("span_publish", publish)],
+  );
+
+  assert.ok(result.units.some((unit) => unit.kind === "claim"));
+  assert.ok(result.units.some((unit) => unit.kind === "boundary"));
+  assert.ok(result.relations.filter((relation) => relation.kind === "depends_on").length >= 2);
+  assert.ok(result.relations.filter((relation) => relation.kind === "precedes").length >= 2);
+  const publishUnit = result.units.find((unit) => unit.statement === "Publish Result");
+  const reviewUnit = result.units.find((unit) => unit.statement === "Review Decision");
+  assert.ok(publishUnit && reviewUnit);
+  assert.ok(result.relations.some((relation) =>
+    relation.kind === "depends_on"
+    && relation.from_unit_id === publishUnit.unit_id
+    && relation.to_unit_id === reviewUnit.unit_id));
+});
