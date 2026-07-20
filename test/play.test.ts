@@ -232,3 +232,20 @@ test("mode inference records evidence instead of hiding routing", () => {
     reasons: ["goal matched compare signals"],
   });
 });
+
+test("golden local, global, comparison, composition, and learning modes remain evidence-backed", () => {
+  const scenarios = [
+    { mode: "locate" as const, goal: "find the review loop source" },
+    { mode: "orient" as const, goal: "orient me to evidence review" },
+    { mode: "compare" as const, goal: "compare review and publication boundaries" },
+    { mode: "compose" as const, goal: "compose an evidence review workflow" },
+    { mode: "learn" as const, goal: "learn evidence review through practice" },
+  ];
+  for (const scenario of scenarios) {
+    const plan = play(fixturePack(), { ...scenario, depth: 2, breadth: 4 });
+    assert.equal(plan.mode, scenario.mode);
+    assert.ok(plan.selected_units.length > 0, `${scenario.mode} selected no units`);
+    assert.ok(plan.evidence.length > 0, `${scenario.mode} returned no evidence`);
+    assert.ok(plan.evidence.every((evidence) => evidence.source_span_id.startsWith("span_")));
+  }
+});
