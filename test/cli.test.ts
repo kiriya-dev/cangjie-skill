@@ -339,18 +339,27 @@ test("CLI rejects caller-authored evolution scores and reclassified unsafe moves
   assert.ok(after.play_units.every((candidate) => candidate.moves.every((move) => !move.includes("id_rsa"))));
 
   const bundledCandidate = join(directory, "bundled-candidate.json");
+  const bundledEdit = {
+    unit_id: unit.unit_id,
+    operations: [
+      { op: "add", path: "/signals/-", value: "evolution-retrieval-proof-7349" },
+      { op: "delete", path: "/stop_conditions/0" },
+    ],
+  };
   await writeFile(bundledCandidate, JSON.stringify({
-    edit: {
-      unit_id: unit.unit_id,
-      operations: [
-        { op: "add", path: "/signals/-", value: "evolution-retrieval-proof-7349" },
-        { op: "delete", path: "/stop_conditions/0" },
-      ],
-    },
+    edit: bundledEdit,
   }), "utf8");
   const bundled = await invokeCli(["eval", "--pack", packPath, "--evolution", bundledCandidate]);
   assert.equal((bundled.json as { eligible: boolean }).eligible, false);
   assert.equal((bundled.json as { decision: { reason: string } }).decision.reason, "INTEGRITY_GATE_FAILED");
+
+  await writeFile(join(packPath, "state", "evolution-overlays.json"), JSON.stringify([{
+    edit: bundledEdit,
+    verification_receipt_id: "receipt_legacy",
+  }]), "utf8");
+  const replayed = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  assert.equal(replayed.code, 1);
+  assert.match(replayed.stderr, /EVOLUTION_OVERLAY_INVALID/);
 });
 
 test("CLI eval executes declared scenarios and refuses a synthetic success without a pack", async (context) => {

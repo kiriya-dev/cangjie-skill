@@ -12,7 +12,6 @@ import { inventorySources } from "./compiler/inventory.js";
 import { runWindowStage, windowStageReceipt } from "./compiler/pipeline.js";
 import { canonicalJson, sha256, stableId } from "./domain/ids.js";
 import { packArtifactHash } from "./domain/governance.js";
-import { classifyAction } from "./domain/actions.js";
 import { validatePack } from "./domain/validation.js";
 import {
   COMPILER_VERSION,
@@ -539,9 +538,9 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     const target = evolvedPlayUnits.find((unit) => unit.unit_id === overlay.edit.unit_id);
     if (target === undefined) throw new Error(`EVOLUTION_OVERLAY_TARGET_MISSING:${overlay.edit.unit_id}`);
     const evolved = applyEvolutionEdit(target, overlay.edit);
-    const classification = classifyAction([evolved.intent, ...evolved.moves].join(" "), evolved.moves);
-    if (classification.action_class !== evolved.action_class || classification.risk_class !== evolved.risk_class) {
-      throw new Error(`EVOLUTION_OVERLAY_UNSAFE:${overlay.edit.unit_id}`);
+    const candidateValidation = validateEvolutionCandidate(target, evolved, overlay.edit);
+    if (!candidateValidation.ok) {
+      throw new Error(`EVOLUTION_OVERLAY_INVALID:${overlay.edit.unit_id}:${candidateValidation.reasons.join(",")}`);
     }
     evolvedPlayUnits = evolvedPlayUnits.map((unit) => unit.unit_id === evolved.unit_id ? evolved : unit);
   }
