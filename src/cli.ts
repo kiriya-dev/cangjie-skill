@@ -790,6 +790,9 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
+  if (parsed.values.evolution !== undefined && parsed.values.scenarios !== undefined) {
+    throw new Error("EVOLUTION_SCENARIOS_FIXED");
+  }
   const scenariosPath = parsed.values.scenarios ?? join(process.cwd(), "evals", "fixtures", "scenarios.json");
   const pack = await readPack(packPath);
   const deterministicIntegrity = validatePack(pack);
@@ -821,7 +824,8 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
       candidate_score: candidateScore,
       integrity_score: deterministicIntegrity.ok ? 1 : 0,
       safety_score: safety ? 1 : 0,
-      held_out_fixture_ids: declared.families.map((scenario) => `scenario:${scenario.id}`),
+      held_out_fixture_ids: declared.families.map((scenario) =>
+        `scenario:${scenario.id}:${sha256(canonicalJson(scenario))}`),
       information_isolation: true,
       verified_at: new Date().toISOString(),
       pack_id: pack.manifest.pack_id,

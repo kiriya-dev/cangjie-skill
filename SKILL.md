@@ -125,7 +125,7 @@ Evaluate a bounded evolution candidate first:
 node dist/src/cli.js eval --pack <pack-path> --evolution <candidate.json>
 ```
 
-The candidate file contains `{ "edit": { "unit_id": "...", "operations": [...] } }`. The evaluator persists an artifact-bound verification receipt and returns its ID. To apply an eligible candidate, pass only the edit and that persisted receipt ID:
+The candidate file contains `{ "edit": { "unit_id": "...", "operations": [...] } }`. Evolution always uses the repository's fixed scenario suite; caller-selected `--scenarios` are rejected for this path. The evaluator binds every scenario definition hash into an artifact-bound verification receipt and returns its ID. To apply an eligible candidate, pass only the edit and that persisted receipt ID:
 
 ```bash
 node dist/src/cli.js record --pack <pack-path> --evolution <verified-edit.json>

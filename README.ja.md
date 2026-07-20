@@ -37,7 +37,7 @@ node dist/src/cli.js eval --pack ./my-pack --evolution ./candidate.json
 node dist/src/cli.js record --pack ./my-pack --evolution ./verified-edit.json
 ```
 
-Learn は `annotated` / `verified` material のみ受け付け、claim 自身の evidence status を上限とします。Evolution は現在の artifact、edit、candidate、scenario result に結び付いた永続 receipt を要求し、呼び出し側が自己申告した score を信用しません。
+Learn は `annotated` / `verified` material のみ受け付け、claim 自身の evidence status を上限とします。Evolution は repository 固定の scenario suite を使い、各 scenario 定義 hash を receipt に結び付けます。呼び出し側が指定した `--scenarios` や自己申告 score は受け付けません。
 
 ## Verification
 

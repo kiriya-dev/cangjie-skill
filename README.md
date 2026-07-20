@@ -77,7 +77,7 @@ node dist/src/cli.js eval --pack ./my-pack --evolution ./candidate.json
 node dist/src/cli.js record --pack ./my-pack --evolution ./verified-edit.json
 ```
 
-只有完整性与安全门全绿、held-out 分数严格提升的有界编辑才能激活；接受的 overlay 会保留版本谱系并在重建后继续存在。
+演化评测固定使用仓库内场景集并把每个场景定义哈希写入 receipt，不接受调用者替换 `--scenarios`。只有完整性与安全门全绿、held-out 分数严格提升的有界编辑才能激活；接受的 overlay 会保留版本谱系并在重建后继续存在。
 
 ## 验证
 

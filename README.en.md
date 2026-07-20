@@ -61,7 +61,7 @@ node dist/src/cli.js eval --pack ./my-pack --evolution ./candidate.json
 node dist/src/cli.js record --pack ./my-pack --evolution ./verified-edit.json
 ```
 
-The evaluator persists a receipt bound to the current artifact, edit, candidate, and scenario results. Caller-authored scores are ignored. Only bounded edits with green integrity/safety gates and strict held-out improvement can activate; accepted overlays survive rebuilds with versioned lineage.
+Evolution uses the repository's fixed scenario suite and binds every scenario-definition hash into the receipt; caller-selected `--scenarios` and caller-authored scores are rejected. Only bounded edits with green integrity/safety gates and strict held-out improvement can activate; accepted overlays survive rebuilds with versioned lineage.
 
 ## Verification
 

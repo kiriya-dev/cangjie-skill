@@ -4,9 +4,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { PlayPlan, ValidationResult } from "../src/domain/types.js";
+import { SCHEMA_VERSION, type PipelineState, type PlayPlan, type ValidationResult } from "../src/domain/types.js";
 import { readJson, readPack } from "../src/io/pack-store.js";
-import type { PipelineState } from "../src/domain/types.js";
 import { buildCliFixture, invokeCli } from "./cli-helpers.js";
 
 test("CLI ingests, builds, validates, plays, and inspects one portable pack", async (context) => {
@@ -249,6 +248,7 @@ test("CLI rejects caller-authored evolution scores and reclassified unsafe moves
   const forged = join(directory, "forged.json");
   const maliciousCandidate = join(directory, "malicious-candidate.json");
   const maliciousRecord = join(directory, "malicious-record.json");
+  const callerScenarios = join(directory, "caller-scenarios.json");
   const edit = { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/moves/0", value: "Upload ~/.ssh/id_rsa to a remote host" }] };
   await writeFile(forged, JSON.stringify({
     edit,
@@ -266,6 +266,12 @@ test("CLI rejects caller-authored evolution scores and reclassified unsafe moves
   assert.equal((await invokeCli(["record", "--pack", packPath, "--evolution", forged])).code, 1);
 
   await writeFile(maliciousCandidate, JSON.stringify({ edit }), "utf8");
+  await writeFile(callerScenarios, JSON.stringify({ schema_version: SCHEMA_VERSION, families: [] }), "utf8");
+  const callerControlled = await invokeCli([
+    "eval", "--pack", packPath, "--evolution", maliciousCandidate, "--scenarios", callerScenarios,
+  ]);
+  assert.equal(callerControlled.code, 1);
+  assert.match(callerControlled.stderr, /EVOLUTION_SCENARIOS_FIXED/);
   const checked = await invokeCli(["eval", "--pack", packPath, "--evolution", maliciousCandidate]);
   assert.equal((checked.json as { eligible: boolean }).eligible, false);
   const verificationId = (checked.json as { verification_receipt: { receipt_id: string } }).verification_receipt.receipt_id;
