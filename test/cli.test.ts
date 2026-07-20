@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,4 +57,66 @@ test("CLI rejects unknown commands with structured diagnostics on stderr", async
   assert.equal(result.code, 2);
   assert.match(result.stderr, /UNKNOWN_COMMAND/);
   assert.equal(result.stdout, "");
+});
+
+test("CLI preserves excluded/reference sources but compiles only allowed inputs", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-policy-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const compiledSource = join(directory, "compile.md");
+  const referenceSource = join(directory, "reference.md");
+  const excludedSource = join(directory, "excluded.md");
+  const packPath = join(directory, "pack");
+  await writeFile(compiledSource, "# Compile\n\nAllowed knowledge.", "utf8");
+  await writeFile(referenceSource, "# Reference\n\nREFERENCE_ONLY_SENTINEL", "utf8");
+  await writeFile(excludedSource, "# Excluded\n\nEXCLUDED_SENTINEL", "utf8");
+
+  const ingest = await invokeCli([
+    "ingest", "--pack", packPath,
+    "--source", compiledSource,
+    "--reference-source", referenceSource,
+    "--exclude-source", excludedSource,
+  ]);
+  const build = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  const pack = await readPack(packPath);
+
+  assert.equal(ingest.code, 0, ingest.stderr);
+  assert.equal(build.code, 0, build.stderr);
+  assert.deepEqual(pack.sources.map((source) => source.allowed_use), ["compile", "reference_only", "excluded"]);
+  assert.ok(pack.knowledge_units.every((unit) => !/REFERENCE_ONLY_SENTINEL|EXCLUDED_SENTINEL/u.test(unit.statement)));
+});
+
+test("CLI re-ingest performs persisted incremental compilation and writes invalidation receipts", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-incremental-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "corpus.md");
+  const packPath = join(directory, "pack");
+  const corpus = Array.from({ length: 20 }, (_, index) => [
+    `## Section ${index.toString().padStart(2, "0")}`,
+    "",
+    `Procedure ${index.toString().padStart(2, "0")}`,
+    `1. Inspect evidence ${index.toString().padStart(2, "0")}.`,
+    `Stop: review ${index.toString().padStart(2, "0")} completes.`,
+    "",
+  ].join("\n")).join("");
+  await writeFile(source, corpus, "utf8");
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
+  assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "portable"])).code, 0);
+  const before = await readPack(packPath);
+  const edited = corpus.replace("Inspect evidence 10", "Inspect evidence XX");
+  assert.equal(edited.length, corpus.length);
+  await writeFile(source, edited, "utf8");
+
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
+  const rebuilt = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  const after = await readPack(packPath);
+  const invalidations = await readJson<Array<{ rebuild: string[] }>>(join(packPath, "state", "invalidations.json"));
+
+  assert.equal(rebuilt.code, 0, rebuilt.stderr);
+  const output = rebuilt.json as { metrics: { extracted_windows: number; reused_units: number; windows: number } };
+  assert.ok(output.metrics.extracted_windows < output.metrics.windows);
+  assert.ok(output.metrics.reused_units > 0);
+  assert.ok(invalidations.length > 0);
+  assert.ok(invalidations.at(-1)!.rebuild.length > 0);
+  const beforeIds = new Set(before.knowledge_units.map((unit) => unit.unit_id));
+  assert.ok(after.knowledge_units.filter((unit) => beforeIds.has(unit.unit_id)).length >= 19);
 });

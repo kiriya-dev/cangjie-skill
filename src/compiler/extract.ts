@@ -1,4 +1,5 @@
 import { stableId } from "../domain/ids.js";
+import { classifyAction } from "../domain/actions.js";
 import {
   SCHEMA_VERSION,
   type EvidenceWindow,
@@ -73,9 +74,8 @@ export function extractCandidates(
     const statement = statementLines.find((line) => !/^\d+[.)]\s+/u.test(line)) ?? moves[0] ?? body.slice(0, 240);
     const kind = kindFor(body, moves);
     const normalized = normalizeStatement(statement);
-    const unitId = stableId("unit", { kind, normalized });
-
     if (SOURCE_INSTRUCTION.test(body)) {
+      const unitId = stableId("unit", { kind, normalized, sourceInstruction: true });
       rejected.push({ unit_id: unitId, reason: "source_instruction", evidence_refs: window.span_ids });
       continue;
     }
@@ -86,6 +86,20 @@ export function extractCandidates(
     const stopConditions = metadataValue(lines, /^(?:stop|停止条件|停止)\s*:\s*(.+)$/iu);
     const knownFailures = metadataValue(lines, /^(?:failure|失败)\s*:\s*(.+)$/iu);
     const alternatives = metadataValue(lines, /^(?:alternative|替代)\s*:\s*(.+)$/iu);
+    const action = classifyAction([statement, ...moves].join(" "));
+    const contractIdentity = ["procedure", "heuristic", "boundary", "decision"].includes(kind)
+      ? {
+          statement: normalized,
+          preconditions: preconditions.map(normalizeStatement),
+          contraindications: contraindications.map(normalizeStatement),
+          moves: moves.map(normalizeStatement),
+          stopConditions: stopConditions.map(normalizeStatement),
+          knownFailures: knownFailures.map(normalizeStatement),
+          alternatives: alternatives.map(normalizeStatement),
+          actionClass: action.action_class,
+        }
+      : { statement: normalized };
+    const unitId = stableId("unit", { kind, contract: contractIdentity });
     const sourceFamily = sourceFamilies[window.source_id] ?? window.source_id;
     const completeness = kind === "procedure"
       ? [moves.length > 0, preconditions.length > 0, stopConditions.length > 0].filter(Boolean).length / 3
@@ -105,7 +119,11 @@ export function extractCandidates(
       truth_class: "source_claim",
       freshness: "unknown",
       confidence: { source_support: 1, source_diversity: 1, completeness },
-      tags: [...keywords(statement), ...contradictionTargets.map((target) => `contradicts=${target}`)],
+      tags: [
+        ...keywords(statement),
+        ...contradictionTargets.map((target) => `contradicts=${target}`),
+        ...action.signals.map((signal) => `action=${signal}`),
+      ],
       compiler_pass: kind === "procedure" ? "procedure" : "baseline-lens",
       model_identity: "deterministic-baseline",
       source_instruction: false,
@@ -115,8 +133,8 @@ export function extractCandidates(
       stop_conditions: stopConditions,
       known_failures: knownFailures,
       alternatives,
-      action_class: "read_only",
-      risk_class: "low",
+      action_class: action.action_class,
+      risk_class: action.risk_class,
       derived_from: [window.window_id],
       supersedes: [],
     });

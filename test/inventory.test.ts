@@ -67,3 +67,22 @@ test("pack store writes JSON and JSONL atomically and reads them back", async (c
   assert.deepEqual(JSON.parse(await readFile(jsonPath, "utf8")), { state: "inventoried" });
   assert.deepEqual(await readJsonl<{ id: number }>(jsonlPath), [{ id: 1 }, { id: 2 }]);
 });
+
+test("excluded sources emit no spans and reference-only sources remain non-compilable", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-policy-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const excluded = join(directory, "excluded.md");
+  const reference = join(directory, "reference.md");
+  await writeFile(excluded, "Excluded secret method.", "utf8");
+  await writeFile(reference, "Reference-only background.", "utf8");
+
+  const result = await inventorySources([
+    { path: excluded, allowedUse: "excluded" },
+    { path: reference, allowedUse: "reference_only" },
+  ]);
+
+  assert.deepEqual(result.entries.map((entry) => entry.status), ["excluded", "supported"]);
+  assert.deepEqual(result.entries.map((entry) => entry.allowed_use), ["excluded", "reference_only"]);
+  assert.equal(result.spans.length, 1);
+  assert.equal(result.spans[0]?.source_id, result.entries[1]?.source_id);
+});

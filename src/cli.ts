@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { compileWindows } from "./compiler/compile.js";
+import { computeInvalidation, type DependencyGraph } from "./compiler/invalidation.js";
 import { inventorySources } from "./compiler/inventory.js";
 import { runWindowStage, windowStageReceipt } from "./compiler/pipeline.js";
 import { stableId } from "./domain/ids.js";
@@ -20,7 +21,7 @@ import {
   type PlayRequest,
   type StageReceipt,
 } from "./domain/types.js";
-import { atomicWriteJson, readJsonl, readPack, writeJsonl, writePack } from "./io/pack-store.js";
+import { atomicWriteJson, readJson, readJsonl, readPack, writeJsonl, writePack } from "./io/pack-store.js";
 import { tokenize } from "./index/builtin-hybrid.js";
 import { play } from "./runtime/play.js";
 import { createExecutionReceipt, type ExecutionObservation } from "./runtime/record.js";
@@ -87,40 +88,53 @@ async function ingestCommand(args: string[], io: CliIo): Promise<number> {
     options: {
       pack: { type: "string" },
       source: { type: "string", multiple: true },
+      "reference-source": { type: "string", multiple: true },
+      "exclude-source": { type: "string", multiple: true },
       name: { type: "string" },
     },
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
-  const sources = parsed.values.source ?? [];
+  const sources = [
+    ...(parsed.values.source ?? []).map((path) => ({ path, allowedUse: "compile" as const })),
+    ...(parsed.values["reference-source"] ?? []).map((path) => ({ path, allowedUse: "reference_only" as const })),
+    ...(parsed.values["exclude-source"] ?? []).map((path) => ({ path, allowedUse: "excluded" as const })),
+  ];
   if (sources.length === 0) throw new Error("OPTION_REQUIRED:--source");
   const inventory = await inventorySources(sources);
   const now = new Date().toISOString();
   const blocking = inventory.receipt.degradation_flags.some((flag) => flag.blocking);
+  let previous: PackData | undefined;
+  try {
+    previous = await readPack(packPath);
+  } catch {
+    previous = undefined;
+  }
+  const retainedFineSpans = previous?.spans.filter((span) => span.parent_span_id !== undefined) ?? [];
   const pack: PackData = {
     manifest: {
       schema_version: SCHEMA_VERSION,
       compiler_version: COMPILER_VERSION,
-      pack_id: stableId("pack", { path: packPath, sourceSetHash: inventory.sourceSetHash }),
+      pack_id: previous?.manifest.pack_id ?? stableId("pack", { path: packPath }),
       name: parsed.values.name ?? "Cangjie knowledge pack",
       source_set_hash: inventory.sourceSetHash,
       profile: "portable",
       state: blocking ? "degraded" : "inventoried",
       providers: [{ provider: "builtin-hybrid", version: "1", available: true }],
       degradation_flags: inventory.receipt.degradation_flags,
-      created_at: now,
+      created_at: previous?.manifest.created_at ?? now,
       updated_at: now,
     },
     sources: inventory.entries,
-    spans: inventory.spans,
-    windows: [],
-    knowledge_units: [],
-    relations: [],
-    contradictions: [],
-    rejected: [],
-    organization: emptyOrganization(inventory.spans.map((span) => span.source_span_id)),
-    play_units: [],
-    receipts: [inventory.receipt],
+    spans: [...inventory.spans, ...retainedFineSpans],
+    windows: previous?.windows ?? [],
+    knowledge_units: previous?.knowledge_units ?? [],
+    relations: previous?.relations ?? [],
+    contradictions: previous?.contradictions ?? [],
+    rejected: previous?.rejected ?? [],
+    organization: previous?.organization ?? emptyOrganization(inventory.spans.map((span) => span.source_span_id)),
+    play_units: previous?.play_units ?? [],
+    receipts: [...(previous?.receipts.filter((receipt) => receipt.type !== "ingest") ?? []), inventory.receipt],
   };
   await writePack(packPath, pack);
   await atomicWriteJson(join(packPath, "state", "pipeline.json"), {
@@ -211,6 +225,26 @@ async function writeIndexSnapshot(packPath: string, pack: PackData): Promise<voi
   });
 }
 
+function dependencyGraph(pack: Pick<PackData, "spans" | "windows" | "knowledge_units" | "play_units">): DependencyGraph {
+  const graph: DependencyGraph = {};
+  const add = (from: string, to: string): void => {
+    graph[from] = [...new Set([...(graph[from] ?? []), to])].sort();
+  };
+  for (const span of pack.spans) {
+    if (span.parent_span_id) add(`span:${span.parent_span_id}`, `span:${span.source_span_id}`);
+  }
+  for (const window of pack.windows) {
+    for (const spanId of window.span_ids) add(`span:${spanId}`, `window:${window.window_id}`);
+  }
+  for (const unit of pack.knowledge_units) {
+    for (const windowId of unit.derived_from) add(`window:${windowId}`, `knowledge:${unit.unit_id}`);
+  }
+  for (const unit of pack.play_units) {
+    for (const knowledgeId of unit.derived_from) add(`knowledge:${knowledgeId}`, `play:${unit.unit_id}`);
+  }
+  return graph;
+}
+
 async function buildCommand(args: string[], io: CliIo): Promise<number> {
   const parsed = parseArgs({
     args,
@@ -220,7 +254,19 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
   const packPath = optionString(parsed.values.pack, "--pack");
   const selectedProfile = profile(parsed.values.profile);
   const existing = await readPack(packPath);
-  const rootSpans = existing.spans.filter((span) => span.parent_span_id === undefined);
+  const previousWindows = existing.windows;
+  const previousUnits = existing.knowledge_units;
+  let previousGraph: DependencyGraph = dependencyGraph(existing);
+  try {
+    previousGraph = await readJson<DependencyGraph>(join(packPath, "state", "dependencies.json"));
+  } catch {
+    // A first build has no persisted dependency graph yet.
+  }
+  const allRootSpans = existing.spans.filter((span) => span.parent_span_id === undefined);
+  const compilableSourceIds = new Set(existing.sources
+    .filter((source) => source.allowed_use === "compile" && source.status === "supported")
+    .map((source) => source.source_id));
+  const rootSpans = allRootSpans.filter((span) => compilableSourceIds.has(span.source_id));
   const windowConfig = { maxCharacters: 1_200, overlapCharacters: 120, batchSize: 50 };
   let previousBatches: BatchRecord[] = [];
   try {
@@ -243,7 +289,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     ...(resume === undefined ? {} : { resume }),
   });
   const windowReceipt = windowStageReceipt(windowed, windowConfig);
-  const compiled = compileWindows(windowed.windows, windowed.spans);
+  const compiled = compileWindows(windowed.windows, windowed.spans, { previousUnits });
   const normalized = normalizationReceipt(existing, rootSpans.map((span) => span.source_span_id));
   const semanticDegradation = {
     code: "SEMANTIC_UNAVAILABLE",
@@ -261,7 +307,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
       updated_at: now,
     },
     sources: existing.sources,
-    spans: [...rootSpans, ...windowed.spans],
+    spans: [...allRootSpans, ...windowed.spans],
     windows: windowed.windows,
     knowledge_units: compiled.units,
     relations: compiled.relations,
@@ -285,9 +331,29 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
   validation.metrics = { errors: result.errors.length, warnings: result.warnings.length };
   validation.errors = result.errors.map((error) => `${error.code}:${error.path}`);
   if (!result.ok) draft.manifest.state = "degraded";
+  const currentGraph = dependencyGraph(draft);
+  const combinedGraph: DependencyGraph = { ...previousGraph };
+  for (const [input, outputs] of Object.entries(currentGraph)) {
+    combinedGraph[input] = [...new Set([...(combinedGraph[input] ?? []), ...outputs])].sort();
+  }
+  const beforeWindowIds = new Set(previousWindows.map((window) => window.window_id));
+  const afterWindowIds = new Set(windowed.windows.map((window) => window.window_id));
+  const changedWindowNodes = [
+    ...previousWindows.filter((window) => !afterWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
+    ...windowed.windows.filter((window) => !beforeWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
+  ];
+  const invalidation = computeInvalidation(combinedGraph, changedWindowNodes);
+  let invalidations: ReturnType<typeof computeInvalidation>[] = [];
+  try {
+    invalidations = await readJson<ReturnType<typeof computeInvalidation>[]>(join(packPath, "state", "invalidations.json"));
+  } catch {
+    invalidations = [];
+  }
   await writePack(packPath, draft);
   await writeIndexSnapshot(packPath, draft);
   await writeJsonl(join(packPath, "state", "batches.jsonl"), windowed.batches);
+  await atomicWriteJson(join(packPath, "state", "dependencies.json"), currentGraph);
+  await atomicWriteJson(join(packPath, "state", "invalidations.json"), [...invalidations, invalidation]);
   await atomicWriteJson(join(packPath, "state", "pipeline.json"), {
     schema_version: SCHEMA_VERSION,
     pack_id: draft.manifest.pack_id,

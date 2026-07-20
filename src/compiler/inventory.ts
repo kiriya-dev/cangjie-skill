@@ -80,7 +80,13 @@ export async function inventorySources(values: readonly (string | DeclaredSource
     const sourceId = stableId("source", { path, externalId: declaration.externalId });
     const supported = extension in MEDIA_TYPES;
     const text = supported ? bytes.toString("utf8").normalize("NFC") : "";
-    const status: SourceRecord["status"] = !supported ? "unsupported" : text.length === 0 ? "empty" : "supported";
+    const status: SourceRecord["status"] = declaration.allowedUse === "excluded"
+      ? "excluded"
+      : !supported
+        ? "unsupported"
+        : text.length === 0
+          ? "empty"
+          : "supported";
     const entry: SourceRecord = {
       schema_version: SCHEMA_VERSION,
       source_id: sourceId,
@@ -135,7 +141,7 @@ export async function inventorySources(values: readonly (string | DeclaredSource
     config_hash: stableId("config", { mediaTypes: MEDIA_TYPES }),
     provider_snapshots: [],
     degradation_flags: entries
-      .filter((entry) => entry.status !== "supported")
+      .filter((entry) => entry.status !== "supported" && entry.status !== "excluded")
       .map((entry) => ({
         code: `SOURCE_${entry.status.toUpperCase()}`,
         stage: "inventory",

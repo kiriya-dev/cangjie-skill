@@ -18,6 +18,7 @@ import { reconcileKnowledge } from "./reconcile.js";
 
 export interface CompileOptions {
   sourceFamilies?: Readonly<Record<string, string>>;
+  previousUnits?: readonly KnowledgeUnit[];
 }
 
 export interface CompileResult {
@@ -95,8 +96,17 @@ export function compileWindows(
   spans: readonly SourceSpan[],
   options: CompileOptions = {},
 ): CompileResult {
-  const extracted = extractCandidates(windows, options.sourceFamilies);
-  const reconciled = reconcileKnowledge(extracted.candidates);
+  const currentWindowIds = new Set(windows.map((window) => window.window_id));
+  const reusableUnits = (options.previousUnits ?? []).filter((unit) =>
+    unit.derived_from.length > 0 && unit.derived_from.every((windowId) => currentWindowIds.has(windowId))
+  );
+  const reusedWindowIds = new Set(reusableUnits.flatMap((unit) => unit.derived_from));
+  const windowsToExtract = windows.filter((window) => !reusedWindowIds.has(window.window_id));
+  const extracted = extractCandidates(windowsToExtract, options.sourceFamilies);
+  const reconciled = reconcileKnowledge([
+    ...reusableUnits.map((unit) => ({ ...unit, status: "candidate" as const })),
+    ...extracted.candidates,
+  ]);
   const now = new Date().toISOString();
   const stageReceipt = (
     stage: string,
@@ -124,10 +134,15 @@ export function compileWindows(
   const extractionReceipt = stageReceipt(
     "extracted",
     "pass",
-    windows.map((window) => window.window_id),
+    windowsToExtract.map((window) => window.window_id),
     [...extracted.candidates.map((unit) => unit.unit_id), ...extracted.rejected.map((item) => item.unit_id)],
     extracted,
-    { candidates: extracted.candidates.length, rejected: extracted.rejected.length },
+    {
+      candidates: extracted.candidates.length,
+      rejected: extracted.rejected.length,
+      extracted_windows: windowsToExtract.length,
+      reused_units: reusableUnits.length,
+    },
   );
   const reconciliationReceipt = stageReceipt(
     "reconciled",
@@ -191,6 +206,8 @@ export function compileWindows(
     created_at: now,
     metrics: {
       windows: windows.length,
+      extracted_windows: windowsToExtract.length,
+      reused_units: reusableUnits.length,
       candidates: extracted.candidates.length,
       units: units.length,
       play_units: playUnits.length,

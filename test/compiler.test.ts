@@ -86,3 +86,26 @@ test("exact duplicate claims merge evidence without pretending source families a
   assert.deepEqual(result.units[0]?.source_family_ids, ["family_original"]);
   assert.equal(result.units[0]?.truth_class, "source_claim");
 });
+
+test("same-titled procedures with opposite moves remain separate variants", () => {
+  const destructive = [
+    "Review Loop",
+    "1. Delete the evidence.",
+    "Stop: deletion completes.",
+  ].join("\n");
+  const preservative = [
+    "Review Loop",
+    "1. Preserve the evidence.",
+    "Stop: preservation is recorded.",
+  ].join("\n");
+  const result = compileWindows(
+    [window("destructive", destructive), window("preservative", preservative)],
+    [span("span_destructive", destructive), span("span_preservative", preservative)],
+    { sourceFamilies: { source_span_destructive: "family_a", source_span_preservative: "family_b" } },
+  );
+
+  assert.equal(result.units.length, 2);
+  assert.ok(result.units.every((unit) => unit.evidence_refs.length === 1));
+  assert.ok(result.units.every((unit) => unit.source_family_ids.length === 1));
+  assert.ok(result.units.every((unit) => unit.truth_class !== "corroborated"));
+});

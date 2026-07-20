@@ -10,7 +10,7 @@ export interface ReconciliationResult {
 export function reconcileKnowledge(candidates: readonly KnowledgeUnit[]): ReconciliationResult {
   const byCanonical = new Map<string, KnowledgeUnit>();
   for (const candidate of candidates) {
-    const key = `${candidate.kind}:${candidate.normalized_statement}`;
+    const key = candidate.unit_id;
     const existing = byCanonical.get(key);
     if (!existing) {
       byCanonical.set(key, { ...candidate });
