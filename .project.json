@@ -1,0 +1,14 @@
+{
+  "id": "cangjie-skill",
+  "name": "cangjie-skill",
+  "status": "planning",
+  "created": "2026-07-20",
+  "workspace": "/Users/arianx/Workspace/skills/cangjie-skill",
+  "cycle": 0,
+  "iteration": 0,
+  "version": "0.1.0",
+  "priority": "normal",
+  "tags": [],
+  "depends_on": [],
+  "loop_type": "dev-loop"
+}
