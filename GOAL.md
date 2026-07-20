@@ -1,7 +1,7 @@
 goal: "Build an upstream-compatible Cangjie fork that compiles million-character corpora into governed Playable Knowledge Packs through one CC/Codex-compatible entry."
-status: running
-current_step: "step_3_implement"
-current_role: "coder"
+status: complete
+current_step: "done"
+current_role: "reviewer"
 
 workflow:
   steps:

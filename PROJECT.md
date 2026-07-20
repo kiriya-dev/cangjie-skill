@@ -12,10 +12,12 @@
 
 ## 状态
 
-- **Phase**: developing
+- **Phase**: complete
 - **Started**: 2026-07-21
 - **Design**: `docs/superpowers/specs/2026-07-21-cangjie-playable-knowledge-design.md`
 - **Upstream**: `https://github.com/kangarooking/cangjie-skill.git`
+- **Verification**: `docs/verification/2026-07-21-v1-verification.md`
+- **Final review**: Merge-ready at `2c7711f`; no Critical or Important findings
 
 ## 决策授权
 
