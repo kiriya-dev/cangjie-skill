@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lstat, mkdir, mkdtemp, readlink, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -235,6 +235,18 @@ test("CLI imports an allowed Learn projection and preserves claim lineage end to
   const annotated = pack.knowledge_units.find((unit) => unit.external_ids?.includes("learn:claim:annotated"));
   assert.ok(annotated);
   assert.equal(annotated.truth_class, "source_claim");
+
+  const upgradedProjection = JSON.parse(await readFile(projection, "utf8")) as {
+    claims: Array<{ id: string; evidence_status: "annotated" | "verified" }>;
+  };
+  upgradedProjection.claims.find((claim) => claim.id === "learn:claim:annotated")!.evidence_status = "verified";
+  await writeFile(projection, JSON.stringify(upgradedProjection), "utf8");
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--learn-projection", projection])).code, 0);
+  assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "learn"])).code, 0);
+  const rebuilt = await readPack(packPath);
+  const upgraded = rebuilt.knowledge_units.find((unit) => unit.external_ids?.includes("learn:claim:annotated"));
+  assert.equal(upgraded?.truth_class, "external_verified");
+  assert.equal(upgraded?.external_provenance?.[0]?.truth_class, "external_verified");
 });
 
 test("CLI applies independently verified evolution and buffers rejected candidates", async (context) => {

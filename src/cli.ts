@@ -474,11 +474,24 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     ...windowed.spans,
     ...allRootSpans.filter((span) => learnEvidenceSpanIds.has(span.source_span_id)),
   ];
+  const metadataChangedWindowIds = new Set<string>();
+  for (const unit of previousUnits) {
+    for (const windowId of unit.derived_from) {
+      const externalIds = externalIdsByWindow[windowId] ?? [];
+      const expectedTruth = truthByWindow[windowId];
+      if (externalIds.length === 0 || expectedTruth === undefined) continue;
+      const provenance = new Map((unit.external_provenance ?? []).map((item) => [item.external_id, item.truth_class]));
+      if (externalIds.some((externalId) => provenance.get(externalId) !== expectedTruth)) {
+        metadataChangedWindowIds.add(windowId);
+      }
+    }
+  }
   const beforeWindowIds = new Set(previousWindows.map((window) => window.window_id));
   const afterWindowIds = new Set(allWindows.map((window) => window.window_id));
   const changedWindowNodes = [
     ...previousWindows.filter((window) => !afterWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
     ...allWindows.filter((window) => !beforeWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
+    ...[...metadataChangedWindowIds].map((windowId) => `window:${windowId}`),
   ];
   const precompileInvalidation = computeInvalidation(previousGraph, changedWindowNodes);
   const invalidatedUnitIds = new Set(precompileInvalidation.rebuild
