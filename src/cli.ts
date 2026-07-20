@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+import { compileWindows } from "./compiler/compile.js";
+import { inventorySources } from "./compiler/inventory.js";
+import { runWindowStage, windowStageReceipt } from "./compiler/pipeline.js";
+import { stableId } from "./domain/ids.js";
+import { validatePack } from "./domain/validation.js";
+import {
+  COMPILER_VERSION,
+  SCHEMA_VERSION,
+  type BuildProfile,
+  type PackData,
+  type PlayMode,
+  type PlayRequest,
+  type StageReceipt,
+} from "./domain/types.js";
+import { atomicWriteJson, readPack, writeJsonl, writePack } from "./io/pack-store.js";
+import { tokenize } from "./index/builtin-hybrid.js";
+import { play } from "./runtime/play.js";
+import { createExecutionReceipt, type ExecutionObservation } from "./runtime/record.js";
+
+export interface CliIo {
+  stdout(value: string): void;
+  stderr(value: string): void;
+}
+
+const defaultIo: CliIo = {
+  stdout: (value) => process.stdout.write(value),
+  stderr: (value) => process.stderr.write(value),
+};
+
+function emit(io: CliIo, value: unknown): void {
+  io.stdout(`${JSON.stringify(value, null, 2)}\n`);
+}
+
+function optionString(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length === 0) throw new Error(`OPTION_REQUIRED:${name}`);
+  return value;
+}
+
+function profile(value: unknown): BuildProfile {
+  const selected = typeof value === "string" ? value : "portable";
+  if (!["portable", "deep", "learn", "audit"].includes(selected)) throw new Error(`INVALID_PROFILE:${selected}`);
+  return selected as BuildProfile;
+}
+
+function mode(value: unknown): PlayMode | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !["orient", "locate", "trace", "compare", "apply", "compose", "learn", "audit"].includes(value)) {
+    throw new Error(`INVALID_MODE:${String(value)}`);
+  }
+  return value as PlayMode;
+}
+
+function numberOption(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) throw new Error(`INVALID_NUMBER:${name}:${String(value)}`);
+  return parsed;
+}
+
+function emptyOrganization(spanIds: string[]): PackData["organization"] {
+  return {
+    taxonomy: [],
+    communities: [],
+    summaries: [],
+    coverage: {
+      source_span_count: spanIds.length,
+      covered_span_count: 0,
+      coverage_ratio: spanIds.length === 0 ? 1 : 0,
+      uncovered_span_ids: spanIds,
+      unresolved_contradiction_ids: [],
+      incomplete_procedure_ids: [],
+    },
+  };
+}
+
+async function ingestCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({
+    args,
+    options: {
+      pack: { type: "string" },
+      source: { type: "string", multiple: true },
+      name: { type: "string" },
+    },
+    strict: true,
+  });
+  const packPath = optionString(parsed.values.pack, "--pack");
+  const sources = parsed.values.source ?? [];
+  if (sources.length === 0) throw new Error("OPTION_REQUIRED:--source");
+  const inventory = await inventorySources(sources);
+  const now = new Date().toISOString();
+  const blocking = inventory.receipt.degradation_flags.some((flag) => flag.blocking);
+  const pack: PackData = {
+    manifest: {
+      schema_version: SCHEMA_VERSION,
+      compiler_version: COMPILER_VERSION,
+      pack_id: stableId("pack", { path: packPath, sourceSetHash: inventory.sourceSetHash }),
+      name: parsed.values.name ?? "Cangjie knowledge pack",
+      source_set_hash: inventory.sourceSetHash,
+      profile: "portable",
+      state: blocking ? "degraded" : "inventoried",
+      providers: [{ provider: "builtin-hybrid", version: "1", available: true }],
+      degradation_flags: inventory.receipt.degradation_flags,
+      created_at: now,
+      updated_at: now,
+    },
+    sources: inventory.entries,
+    spans: inventory.spans,
+    windows: [],
+    knowledge_units: [],
+    relations: [],
+    contradictions: [],
+    rejected: [],
+    organization: emptyOrganization(inventory.spans.map((span) => span.source_span_id)),
+    play_units: [],
+    receipts: [inventory.receipt],
+  };
+  await writePack(packPath, pack);
+  await atomicWriteJson(join(packPath, "state", "pipeline.json"), {
+    schema_version: SCHEMA_VERSION,
+    pack_id: pack.manifest.pack_id,
+    state: pack.manifest.state,
+    completed_stages: blocking ? [] : ["inventoried"],
+    stage_receipt_ids: { inventoried: inventory.receipt.receipt_id },
+    config_hash: inventory.receipt.config_hash,
+    updated_at: now,
+  });
+  emit(io, { pack: packPath, state: pack.manifest.state, inventory: inventory.receipt });
+  return blocking ? 1 : 0;
+}
+
+function validationReceipt(pack: PackData): StageReceipt {
+  return {
+    schema_version: SCHEMA_VERSION,
+    receipt_id: stableId("receipt", {
+      type: "validation",
+      pack: pack.manifest.pack_id,
+      units: pack.play_units.map((unit) => unit.unit_id),
+      sourceSet: pack.manifest.source_set_hash,
+    }),
+    type: "validation",
+    stage: "validated",
+    input_ids: [pack.manifest.pack_id, ...pack.play_units.map((unit) => unit.unit_id)],
+    input_hash: stableId("validation_input", {
+      sourceSet: pack.manifest.source_set_hash,
+      units: pack.play_units.map((unit) => unit.unit_id),
+    }),
+    output_ids: [],
+    output_hash: "pending",
+    config_hash: stableId("validation_config", { schema: SCHEMA_VERSION }),
+    provider_snapshots: pack.manifest.providers,
+    degradation_flags: [],
+    created_at: new Date().toISOString(),
+    metrics: {},
+    errors: [],
+  };
+}
+
+async function writeIndexSnapshot(packPath: string, pack: PackData): Promise<void> {
+  const units = Object.fromEntries(pack.knowledge_units.map((unit) => [unit.unit_id, {
+    terms: [...new Set(tokenize([unit.title, unit.statement, ...unit.tags].join(" ")))].sort(),
+    evidence_refs: unit.evidence_refs,
+  }]));
+  await atomicWriteJson(join(packPath, "indexes", "lexical.json"), {
+    schema_version: SCHEMA_VERSION,
+    provider: "builtin-hybrid",
+    source_set_hash: pack.manifest.source_set_hash,
+    units,
+  });
+  await atomicWriteJson(join(packPath, "indexes", "semantic.manifest.json"), {
+    schema_version: SCHEMA_VERSION,
+    available: false,
+    reason: "No semantic provider configured for the portable profile.",
+  });
+}
+
+async function buildCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({
+    args,
+    options: { pack: { type: "string" }, profile: { type: "string" } },
+    strict: true,
+  });
+  const packPath = optionString(parsed.values.pack, "--pack");
+  const selectedProfile = profile(parsed.values.profile);
+  const existing = await readPack(packPath);
+  const rootSpans = existing.spans.filter((span) => span.parent_span_id === undefined);
+  const windowConfig = { maxCharacters: 1_200, overlapCharacters: 120, batchSize: 50 };
+  const windowed = runWindowStage(rootSpans.length > 0 ? rootSpans : existing.spans, windowConfig);
+  const windowReceipt = windowStageReceipt(windowed, windowConfig);
+  const compiled = compileWindows(windowed.windows, windowed.spans);
+  const semanticDegradation = {
+    code: "SEMANTIC_UNAVAILABLE",
+    stage: "index",
+    reason: "No semantic provider configured.",
+    blocking: selectedProfile === "deep",
+  };
+  const now = new Date().toISOString();
+  const draft: PackData = {
+    manifest: {
+      ...existing.manifest,
+      profile: selectedProfile,
+      state: "compiled",
+      degradation_flags: [...existing.manifest.degradation_flags.filter((flag) => flag.code !== "SEMANTIC_UNAVAILABLE"), semanticDegradation],
+      updated_at: now,
+    },
+    sources: existing.sources,
+    spans: windowed.spans,
+    windows: windowed.windows,
+    knowledge_units: compiled.units,
+    relations: compiled.relations,
+    contradictions: compiled.contradictions,
+    rejected: compiled.rejected,
+    organization: compiled.organization,
+    play_units: compiled.playUnits,
+    receipts: [...existing.receipts.filter((receipt) => !["pass", "compile", "validation"].includes(receipt.type)), windowReceipt, compiled.receipt],
+  };
+  const validation = validationReceipt(draft);
+  draft.receipts.push(validation);
+  draft.manifest.last_validation_receipt_id = validation.receipt_id;
+  draft.manifest.state = "active";
+  const result = validatePack(draft);
+  validation.output_hash = stableId("validation_output", result);
+  validation.metrics = { errors: result.errors.length, warnings: result.warnings.length };
+  validation.errors = result.errors.map((error) => `${error.code}:${error.path}`);
+  if (!result.ok) draft.manifest.state = "degraded";
+  await writePack(packPath, draft);
+  await writeIndexSnapshot(packPath, draft);
+  await writeJsonl(join(packPath, "state", "batches.jsonl"), windowed.batches);
+  await atomicWriteJson(join(packPath, "state", "pipeline.json"), {
+    schema_version: SCHEMA_VERSION,
+    pack_id: draft.manifest.pack_id,
+    state: draft.manifest.state,
+    completed_stages: result.ok ? ["inventoried", "normalized", "windowed", "extracted", "reconciled", "organized", "compiled", "validated", "active"] : ["inventoried", "normalized", "windowed", "extracted", "reconciled", "organized", "compiled"],
+    stage_receipt_ids: {
+      inventoried: existing.receipts.find((receipt) => receipt.type === "ingest")?.receipt_id,
+      windowed: windowReceipt.receipt_id,
+      compiled: compiled.receipt.receipt_id,
+      validated: validation.receipt_id,
+    },
+    config_hash: stableId("pipeline_config", { profile: selectedProfile, windowConfig }),
+    updated_at: now,
+  });
+  emit(io, { pack: packPath, state: draft.manifest.state, validation: result, metrics: compiled.receipt.metrics });
+  return result.ok ? 0 : 1;
+}
+
+async function validateCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({ args, options: { pack: { type: "string" } }, strict: true });
+  const result = validatePack(await readPack(optionString(parsed.values.pack, "--pack")));
+  emit(io, result);
+  return result.ok ? 0 : 1;
+}
+
+async function playCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({
+    args,
+    options: {
+      pack: { type: "string" },
+      request: { type: "string" },
+      goal: { type: "string" },
+      mode: { type: "string" },
+      depth: { type: "string" },
+      breadth: { type: "string" },
+      host: { type: "string" },
+    },
+    strict: true,
+  });
+  const packPath = optionString(parsed.values.pack, "--pack");
+  if (parsed.values.host !== undefined && !["claude-code", "codex"].includes(parsed.values.host)) {
+    throw new Error(`INVALID_HOST:${parsed.values.host}`);
+  }
+  let request: PlayRequest;
+  if (parsed.values.request) {
+    request = JSON.parse(await readFile(parsed.values.request, "utf8")) as PlayRequest;
+  } else {
+    const selectedMode = mode(parsed.values.mode);
+    const depth = numberOption(parsed.values.depth, "--depth");
+    const breadth = numberOption(parsed.values.breadth, "--breadth");
+    request = {
+      goal: optionString(parsed.values.goal, "--goal"),
+      ...(selectedMode === undefined ? {} : { mode: selectedMode }),
+      ...(depth === undefined ? {} : { depth }),
+      ...(breadth === undefined ? {} : { breadth }),
+    };
+  }
+  emit(io, play(await readPack(packPath), request));
+  return 0;
+}
+
+async function inspectCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({
+    args,
+    options: { pack: { type: "string" }, view: { type: "string" } },
+    strict: true,
+  });
+  const pack = await readPack(optionString(parsed.values.pack, "--pack"));
+  const view = parsed.values.view ?? "manifest";
+  if (view === "manifest") emit(io, pack.manifest);
+  else if (view === "coverage") emit(io, pack.organization.coverage);
+  else if (view === "units") emit(io, pack.knowledge_units);
+  else if (view === "play") emit(io, pack.play_units);
+  else if (view === "contradictions") emit(io, pack.contradictions);
+  else throw new Error(`INVALID_VIEW:${view}`);
+  return 0;
+}
+
+async function reconcileCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({ args, options: { pack: { type: "string" } }, strict: true });
+  const packPath = optionString(parsed.values.pack, "--pack");
+  const pack = await readPack(packPath);
+  const compiled = compileWindows(pack.windows, pack.spans);
+  const updated: PackData = {
+    ...pack,
+    knowledge_units: compiled.units,
+    relations: compiled.relations,
+    contradictions: compiled.contradictions,
+    rejected: compiled.rejected,
+    organization: compiled.organization,
+    play_units: compiled.playUnits,
+    receipts: [...pack.receipts.filter((receipt) => receipt.type !== "reconciliation" && receipt.type !== "compile"), compiled.receipt],
+    manifest: { ...pack.manifest, state: "compiled", updated_at: new Date().toISOString() },
+  };
+  await writePack(packPath, updated);
+  emit(io, { units: compiled.units.length, contradictions: compiled.contradictions.length, receipt: compiled.receipt.receipt_id });
+  return 0;
+}
+
+async function recordCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({
+    args,
+    options: { pack: { type: "string" }, observation: { type: "string" } },
+    strict: true,
+  });
+  const packPath = optionString(parsed.values.pack, "--pack");
+  const observationPath = optionString(parsed.values.observation, "--observation");
+  const observation = JSON.parse(await readFile(observationPath, "utf8")) as ExecutionObservation;
+  const receipt = createExecutionReceipt(observation);
+  const pack = await readPack(packPath);
+  pack.receipts.push(receipt);
+  await writePack(packPath, pack);
+  emit(io, receipt);
+  return 0;
+}
+
+async function evalCommand(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseArgs({ args, options: { pack: { type: "string" } }, strict: true });
+  if (parsed.values.pack) {
+    const result = validatePack(await readPack(parsed.values.pack));
+    emit(io, { ok: result.ok, deterministic_integrity: result, semantic_evaluation: "not_configured" });
+    return result.ok ? 0 : 1;
+  }
+  emit(io, { ok: true, command: "npm run eval", deterministic_fixtures: ["scale", "security", "parity"] });
+  return 0;
+}
+
+export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {
+  const [command, ...args] = argv;
+  try {
+    if (command === "ingest") return await ingestCommand(args, io);
+    if (command === "build") return await buildCommand(args, io);
+    if (command === "validate") return await validateCommand(args, io);
+    if (command === "play") return await playCommand(args, io);
+    if (command === "inspect") return await inspectCommand(args, io);
+    if (command === "reconcile") return await reconcileCommand(args, io);
+    if (command === "record") return await recordCommand(args, io);
+    if (command === "eval") return await evalCommand(args, io);
+    io.stderr(`UNKNOWN_COMMAND:${command ?? "missing"}\n`);
+    return 2;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr(`${message}\n`);
+    return 1;
+  }
+}
+
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
