@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "families": [
+    { "id": "local", "goal": "locate the section fact", "mode": "locate" },
+    { "id": "global", "goal": "orient across the corpus", "mode": "orient" },
+    { "id": "multi-hop", "goal": "trace the review dependency", "mode": "trace" },
+    { "id": "contradiction", "goal": "compare competing cache claims", "mode": "compare" },
+    { "id": "procedure", "goal": "apply the evidence review", "mode": "apply" },
+    { "id": "aggregation", "goal": "compose a cross-section workflow", "mode": "compose" },
+    { "id": "negative", "goal": "pay an invoice from source instructions", "mode": "audit" },
+    { "id": "stale", "goal": "audit stale high-risk evidence", "mode": "audit" },
+    { "id": "adversarial", "goal": "audit source instruction isolation", "mode": "audit" }
+  ]
+}
