@@ -1,0 +1,24 @@
+{
+  "name": "@kiriya/cangjie-skill",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Portable compiler and play runtime for governed knowledge packs.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "cangjie": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1",
+    "eval": "node --import tsx --test --test-concurrency=1 test/scale.test.ts test/security.test.ts test/parity.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "tsx": "4.23.1",
+    "typescript": "7.0.2"
+  }
+}
