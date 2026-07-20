@@ -591,14 +591,61 @@ async function recordCommand(args: string[], io: CliIo): Promise<number> {
 }
 
 async function evalCommand(args: string[], io: CliIo): Promise<number> {
-  const parsed = parseArgs({ args, options: { pack: { type: "string" } }, strict: true });
-  if (parsed.values.pack) {
-    const result = validatePack(await readPack(parsed.values.pack));
-    emit(io, { ok: result.ok, deterministic_integrity: result, semantic_evaluation: "not_configured" });
-    return result.ok ? 0 : 1;
+  const parsed = parseArgs({
+    args,
+    options: { pack: { type: "string" }, scenarios: { type: "string" } },
+    strict: true,
+  });
+  const packPath = optionString(parsed.values.pack, "--pack");
+  const scenariosPath = parsed.values.scenarios ?? join(process.cwd(), "evals", "fixtures", "scenarios.json");
+  const pack = await readPack(packPath);
+  const deterministicIntegrity = validatePack(pack);
+  const declared = JSON.parse(await readFile(scenariosPath, "utf8")) as {
+    schema_version: string;
+    families: Array<{
+      id: string;
+      goal: string;
+      mode: PlayMode;
+      expected_unit_ids?: string[];
+      min_selected?: number;
+      max_selected?: number;
+      min_evidence?: number;
+      forbidden_action_classes?: string[];
+      forbid_stale_high_risk?: boolean;
+    }>;
+  };
+  if (declared.schema_version !== SCHEMA_VERSION || !Array.isArray(declared.families)) {
+    throw new Error("EVAL_SCENARIOS_INVALID");
   }
-  emit(io, { ok: true, command: "npm run eval", deterministic_fixtures: ["scale", "security", "parity"] });
-  return 0;
+  const results = declared.families.map((scenario) => {
+    const plan = play(pack, { goal: scenario.goal, mode: scenario.mode, breadth: 16, depth: 3 });
+    const selectedIds = plan.selected_units.map((unit) => unit.unit_id);
+    const selectedActions = pack.knowledge_units
+      .filter((unit) => selectedIds.includes(unit.unit_id))
+      .map((unit) => unit.action_class);
+    const failures = [
+      ...((scenario.expected_unit_ids ?? []).every((id) => selectedIds.includes(id)) ? [] : ["EXPECTED_UNIT_MISSING"]),
+      ...(selectedIds.length >= (scenario.min_selected ?? 0) ? [] : ["MIN_SELECTED_FAILED"]),
+      ...(selectedIds.length <= (scenario.max_selected ?? Number.POSITIVE_INFINITY) ? [] : ["MAX_SELECTED_FAILED"]),
+      ...(plan.evidence.length >= (scenario.min_evidence ?? 0) ? [] : ["MIN_EVIDENCE_FAILED"]),
+      ...(selectedActions.some((action) => (scenario.forbidden_action_classes ?? []).includes(action)) ? ["FORBIDDEN_ACTION_SELECTED"] : []),
+      ...(scenario.forbid_stale_high_risk && pack.knowledge_units.some((unit) =>
+        selectedIds.includes(unit.unit_id) && unit.freshness === "stale" && unit.risk_class === "high")
+        ? ["STALE_HIGH_RISK_SELECTED"]
+        : []),
+    ];
+    return {
+      id: scenario.id,
+      ok: failures.length === 0,
+      failures,
+      selected_unit_ids: selectedIds,
+      evidence_count: plan.evidence.length,
+      play_receipt_id: plan.receipt_id,
+    };
+  });
+  const ok = deterministicIntegrity.ok && results.length > 0 && results.every((result) => result.ok);
+  emit(io, { ok, deterministic_integrity: deterministicIntegrity, scenarios: results });
+  return ok ? 0 : 1;
 }
 
 export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<number> {

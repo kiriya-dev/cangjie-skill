@@ -192,3 +192,32 @@ test("CLI applies independently verified evolution and buffers rejected candidat
   assert.equal(buffer.at(-1)?.decision.reason, "PROTECTED_PATH");
   assert.equal(after.receipts.filter((receipt) => receipt.type === "evolution").length, 2);
 });
+
+test("CLI eval executes declared scenarios and refuses a synthetic success without a pack", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-eval-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const packPath = await buildCliFixture(directory);
+  const pack = await readPack(packPath);
+  const unitId = pack.knowledge_units.find((unit) => unit.statement === "Review Loop")?.unit_id;
+  assert.ok(unitId);
+  const scenarios = join(directory, "scenarios.json");
+  await writeFile(scenarios, JSON.stringify({
+    schema_version: "1.0.0",
+    families: [{
+      id: "exact-review",
+      goal: "apply the evidence review loop",
+      mode: "apply",
+      expected_unit_ids: [unitId],
+      min_selected: 1,
+      min_evidence: 1,
+    }],
+  }), "utf8");
+
+  const evaluated = await invokeCli(["eval", "--pack", packPath, "--scenarios", scenarios]);
+  const refused = await invokeCli(["eval"]);
+
+  assert.equal(evaluated.code, 0, evaluated.stderr);
+  assert.equal((evaluated.json as { ok: boolean }).ok, true);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /OPTION_REQUIRED:--pack/);
+});
