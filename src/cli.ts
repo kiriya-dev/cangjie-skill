@@ -14,12 +14,13 @@ import {
   COMPILER_VERSION,
   SCHEMA_VERSION,
   type BuildProfile,
+  type BatchRecord,
   type PackData,
   type PlayMode,
   type PlayRequest,
   type StageReceipt,
 } from "./domain/types.js";
-import { atomicWriteJson, readPack, writeJsonl, writePack } from "./io/pack-store.js";
+import { atomicWriteJson, readJsonl, readPack, writeJsonl, writePack } from "./io/pack-store.js";
 import { tokenize } from "./index/builtin-hybrid.js";
 import { play } from "./runtime/play.js";
 import { createExecutionReceipt, type ExecutionObservation } from "./runtime/record.js";
@@ -191,7 +192,26 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
   const existing = await readPack(packPath);
   const rootSpans = existing.spans.filter((span) => span.parent_span_id === undefined);
   const windowConfig = { maxCharacters: 1_200, overlapCharacters: 120, batchSize: 50 };
-  const windowed = runWindowStage(rootSpans.length > 0 ? rootSpans : existing.spans, windowConfig);
+  let previousBatches: BatchRecord[] = [];
+  try {
+    previousBatches = await readJsonl<BatchRecord>(join(packPath, "state", "batches.jsonl"));
+  } catch {
+    previousBatches = [];
+  }
+  const previousFineSpans = existing.spans.filter((span) => span.parent_span_id !== undefined);
+  const resume = existing.windows.length > 0 && previousBatches.length > 0
+    ? {
+        spans: previousFineSpans,
+        windows: existing.windows,
+        batches: previousBatches,
+        interrupted: false,
+        reused_batch_ids: [],
+      }
+    : undefined;
+  const windowed = runWindowStage(rootSpans.length > 0 ? rootSpans : existing.spans, {
+    ...windowConfig,
+    ...(resume === undefined ? {} : { resume }),
+  });
   const windowReceipt = windowStageReceipt(windowed, windowConfig);
   const compiled = compileWindows(windowed.windows, windowed.spans);
   const semanticDegradation = {
@@ -210,7 +230,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
       updated_at: now,
     },
     sources: existing.sources,
-    spans: windowed.spans,
+    spans: [...rootSpans, ...windowed.spans],
     windows: windowed.windows,
     knowledge_units: compiled.units,
     relations: compiled.relations,
@@ -246,7 +266,13 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     config_hash: stableId("pipeline_config", { profile: selectedProfile, windowConfig }),
     updated_at: now,
   });
-  emit(io, { pack: packPath, state: draft.manifest.state, validation: result, metrics: compiled.receipt.metrics });
+  emit(io, {
+    pack: packPath,
+    state: draft.manifest.state,
+    validation: result,
+    metrics: compiled.receipt.metrics,
+    reused_batches: windowed.reused_batch_ids.length,
+  });
   return result.ok ? 0 : 1;
 }
 

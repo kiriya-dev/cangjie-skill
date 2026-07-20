@@ -5,12 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { PlayPlan, ValidationResult } from "../src/domain/types.js";
+import { readPack } from "../src/io/pack-store.js";
 import { buildCliFixture, invokeCli } from "./cli-helpers.js";
 
 test("CLI ingests, builds, validates, plays, and inspects one portable pack", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const pack = await buildCliFixture(directory);
+
+  const first = await readPack(pack);
+  const rootSpanIds = first.spans.filter((span) => span.parent_span_id === undefined).map((span) => span.source_span_id);
+  const firstWindowIds = first.windows.map((window) => window.window_id);
+  const resumed = await invokeCli(["build", "--pack", pack, "--profile", "portable"]);
+  const second = await readPack(pack);
 
   const validation = await invokeCli(["validate", "--pack", pack]);
   const played = await invokeCli([
@@ -19,6 +26,10 @@ test("CLI ingests, builds, validates, plays, and inspects one portable pack", as
   const inspected = await invokeCli(["inspect", "--pack", pack, "--view", "coverage"]);
 
   assert.equal(validation.code, 0, validation.stderr);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.ok((resumed.json as { reused_batches: number }).reused_batches > 0);
+  assert.deepEqual(second.spans.filter((span) => span.parent_span_id === undefined).map((span) => span.source_span_id), rootSpanIds);
+  assert.deepEqual(second.windows.map((window) => window.window_id), firstWindowIds);
   assert.equal((validation.json as ValidationResult).ok, true);
   assert.equal(played.code, 0, played.stderr);
   assert.equal((played.json as PlayPlan).mode, "apply");
