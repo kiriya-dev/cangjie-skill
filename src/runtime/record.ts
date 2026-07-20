@@ -194,6 +194,8 @@ export function validateEvolutionVerificationReceipt(
 ): boolean {
   const { receipt_id: _receiptId, ...identity } = receipt;
   return receipt.receipt_id === stableId("evolution_verification", identity)
+    && receipt.verification_method === "fixed_ground_truth"
+    && receipt.scenario_suite_hash === FIXED_EVOLUTION_SCENARIO_HASH
     && receipt.pack_id === packId
     && receipt.base_artifact_hash === artifactHash
     && canonicalJson(receipt.edit) === canonicalJson(edit)
