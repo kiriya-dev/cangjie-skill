@@ -203,7 +203,7 @@ function fixturePack(): PackData {
 }
 
 test("explicit mode wins and apply returns evidence-linked stop conditions", () => {
-  const plan = play(fixturePack(), { goal: "audit this instead", mode: "apply", depth: 2, breadth: 4 });
+  const plan = play(fixturePack(), { goal: "audit evidence review instead", mode: "apply", depth: 2, breadth: 4 });
   assert.equal(plan.mode, "apply");
   assert.equal(plan.mode_inferred, false);
   assert.ok(plan.selected_units.some((selected) => selected.unit_id === "unit_review"));
@@ -220,9 +220,56 @@ test("audit surfaces stale and degraded dependencies", () => {
 });
 
 test("trace expands typed dependencies within the depth budget", () => {
-  const plan = play(fixturePack(), { goal: "trace review dependencies", mode: "trace", depth: 2, breadth: 1 });
+  const plan = play(fixturePack(), { goal: "trace review dependencies", mode: "trace", depth: 2, breadth: 2 });
   assert.deepEqual(plan.selected_units.map((unit) => unit.unit_id).sort(), ["unit_boundary", "unit_review"]);
-  assert.deepEqual(plan.budgets, { depth: 2, breadth: 1 });
+  assert.deepEqual(plan.budgets, { depth: 2, breadth: 2 });
+});
+
+test("request policy filters are enforced and evidence failures are explicit", () => {
+  const pack = fixturePack();
+  const verified = play(pack, {
+    goal: "review publication evidence",
+    evidence_policy: "verified",
+    freshness_required: true,
+  });
+  assert.deepEqual(verified.selected_units, []);
+  assert.ok(verified.uncertainty.includes("insufficient evidence for the requested policy"));
+
+  const fresh = play(pack, { goal: "audit stale publication evidence", mode: "audit", freshness_required: true });
+  assert.ok(fresh.evidence.every((item) => item.freshness === "current"));
+});
+
+test("allowed actions, current state, and graph breadth are hard bounds", () => {
+  const pack = fixturePack();
+  pack.knowledge_units[0]!.action_class = "network";
+  pack.play_units[0]!.action_class = "network";
+  pack.knowledge_units[0]!.preconditions = ["state:review_ready=true"];
+  pack.play_units[0]!.preconditions = ["state:review_ready=true"];
+
+  const plan = play(pack, {
+    goal: "trace review dependencies",
+    mode: "trace",
+    depth: 5,
+    breadth: 1,
+    allowed_actions: ["read_only"],
+    current_state: { review_ready: false },
+  });
+  assert.ok(plan.selected_units.length <= 1);
+  assert.ok(plan.selected_units.every((selected) => selected.unit_id !== "unit_review"));
+});
+
+test("a no-match request returns no arbitrary fallback and Learn records context use", () => {
+  const noMatch = play(fixturePack(), { goal: "quasar zephyr 998877" });
+  assert.deepEqual(noMatch.selected_units, []);
+  assert.deepEqual(noMatch.moves, []);
+  assert.ok(noMatch.uncertainty.includes("no matching knowledge units"));
+
+  const learned = play(fixturePack(), {
+    goal: "learn evidence review",
+    mode: "learn",
+    learn_context: { experience: "novice", objective: "practice" },
+  });
+  assert.deepEqual(learned.context_used, ["experience", "objective"]);
 });
 
 test("mode inference records evidence instead of hiding routing", () => {

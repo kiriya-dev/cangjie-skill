@@ -378,6 +378,7 @@ export interface PlayPlan {
   mode: PlayMode;
   mode_inferred: boolean;
   routing_reasons: string[];
+  context_used: string[];
   selected_units: SelectedUnit[];
   evidence: EvidenceItem[];
   moves: string[];

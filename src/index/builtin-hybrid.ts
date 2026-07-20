@@ -49,10 +49,17 @@ function modeBoost(mode: PlayMode, unit: KnowledgeUnit): number {
   return 1;
 }
 
-export function searchBuiltIn(pack: PackData, query: string, breadth: number, mode: PlayMode): RetrievalCandidate[] {
+export function searchBuiltIn(
+  pack: PackData,
+  query: string,
+  breadth: number,
+  mode: PlayMode,
+  allowedUnitIds?: ReadonlySet<string>,
+): RetrievalCandidate[] {
   const queryTokens = tokenize(query);
   const documents = pack.knowledge_units
     .filter((unit) => unit.status === "active" || unit.status === "candidate")
+    .filter((unit) => allowedUnitIds === undefined || allowedUnitIds.has(unit.unit_id))
     .map((unit) => ({ unit, tokens: tokenize(documentText(unit, pack)) }));
   const documentFrequency = new Map<string, number>();
   for (const document of documents) {
@@ -84,13 +91,8 @@ export function searchBuiltIn(pack: PackData, query: string, breadth: number, mo
     }
     return { unit_id: unit.unit_id, score, reasons, view: "lexical" as const, provider: "builtin-hybrid" as const };
   });
-  const matching = scored.filter((candidate) => candidate.score > 0);
-  const candidates = matching.length > 0 ? matching : scored.map((candidate) => ({
-    ...candidate,
-    score: 0,
-    reasons: ["fallback:active-unit"],
-  }));
-  return candidates
+  return scored
+    .filter((candidate) => candidate.score > 0)
     .sort((left, right) => right.score - left.score || left.unit_id.localeCompare(right.unit_id))
     .slice(0, breadth);
 }
@@ -99,6 +101,8 @@ export function expandGraph(
   pack: PackData,
   seeds: readonly RetrievalCandidate[],
   depth: number,
+  allowedUnitIds?: ReadonlySet<string>,
+  limit = Number.POSITIVE_INFINITY,
 ): RetrievalCandidate[] {
   const candidates = new Map(seeds.map((candidate) => [candidate.unit_id, candidate]));
   let frontier = seeds.map((candidate) => candidate.unit_id);
@@ -116,6 +120,7 @@ export function expandGraph(
         ...(play?.contradicting_units ?? []),
       ])].sort();
       for (const neighbor of neighbors) {
+        if (allowedUnitIds !== undefined && !allowedUnitIds.has(neighbor)) continue;
         if (candidates.has(neighbor)) continue;
         candidates.set(neighbor, {
           unit_id: neighbor,
@@ -129,5 +134,7 @@ export function expandGraph(
     }
     frontier = next;
   }
-  return [...candidates.values()].sort((left, right) => right.score - left.score || left.unit_id.localeCompare(right.unit_id));
+  return [...candidates.values()]
+    .sort((left, right) => right.score - left.score || left.unit_id.localeCompare(right.unit_id))
+    .slice(0, limit);
 }

@@ -45,14 +45,44 @@ function evidenceFor(pack: PackData, units: readonly KnowledgeUnit[]): EvidenceI
   return [...result.values()].sort((left, right) => left.source_span_id.localeCompare(right.source_span_id));
 }
 
+function evidenceAllowed(unit: KnowledgeUnit, policy: PlayRequest["evidence_policy"]): boolean {
+  if (policy === "verified") return unit.truth_class === "external_verified";
+  if (policy === "corroborated") return unit.truth_class === "corroborated" || unit.truth_class === "external_verified";
+  return true;
+}
+
+function stateAllowed(unit: KnowledgeUnit, currentState: PlayRequest["current_state"]): boolean {
+  if (currentState === undefined) return true;
+  return unit.preconditions.every((condition) => {
+    const match = /^state:([\w.-]+)=(.+)$/u.exec(condition.trim());
+    if (!match) return true;
+    const key = match[1];
+    const expected = match[2];
+    return key !== undefined && expected !== undefined && String(currentState[key]) === expected;
+  });
+}
+
+function eligibleKnowledge(pack: PackData, request: PlayRequest): KnowledgeUnit[] {
+  const allowedActions = request.allowed_actions === undefined ? undefined : new Set(request.allowed_actions);
+  return pack.knowledge_units.filter((unit) =>
+    (unit.status === "active" || unit.status === "candidate")
+    && (allowedActions === undefined || allowedActions.has(unit.action_class))
+    && evidenceAllowed(unit, request.evidence_policy)
+    && (!request.freshness_required || unit.freshness === "current")
+    && stateAllowed(unit, request.current_state)
+  );
+}
+
 export function play(pack: PackData, request: PlayRequest): PlayPlan {
   const route = routePlayMode(request);
   const depth = clampInteger(request.depth, 2, 0, 5);
   const breadth = clampInteger(request.breadth, 8, 1, 50);
-  const lexical = searchBuiltIn(pack, request.goal, breadth, route.mode);
+  const eligible = eligibleKnowledge(pack, request);
+  const eligibleIds = new Set(eligible.map((unit) => unit.unit_id));
+  const lexical = searchBuiltIn(pack, request.goal, breadth, route.mode, eligibleIds);
   const candidates = ["trace", "compose", "compare"].includes(route.mode)
-    ? expandGraph(pack, lexical, depth)
-    : lexical;
+    ? expandGraph(pack, lexical, depth, eligibleIds, breadth)
+    : lexical.slice(0, breadth);
   const units = selectedKnowledge(pack, candidates);
   const selectedPlay = pack.play_units.filter((unit) => candidates.some((candidate) => candidate.unit_id === unit.unit_id));
   const evidence = evidenceFor(pack, units);
@@ -63,6 +93,11 @@ export function play(pack: PackData, request: PlayRequest): PlayPlan {
     || relevantUnitIds.has(contradiction.left_unit_id)
     || relevantUnitIds.has(contradiction.right_unit_id));
   const uncertainty = unique([
+    ...(candidates.length === 0 && eligible.length === 0
+      ? ["insufficient evidence for the requested policy"]
+      : candidates.length === 0
+        ? ["no matching knowledge units"]
+        : []),
     ...units.filter((unit) => unit.freshness === "stale").map((unit) => `stale evidence: ${unit.unit_id}`),
     ...units.filter((unit) => unit.truth_class === "contested").map((unit) => `contested claim: ${unit.unit_id}`),
     ...pack.manifest.degradation_flags.map((flag) => `${flag.code}: ${flag.reason}`),
@@ -88,6 +123,7 @@ export function play(pack: PackData, request: PlayRequest): PlayPlan {
     mode: route.mode,
     mode_inferred: route.inferred,
     routing_reasons: route.reasons,
+    context_used: route.mode === "learn" ? Object.keys(request.learn_context ?? {}).sort() : [],
     selected_units: selectedUnits,
     evidence,
     moves: unique(selectedPlay.flatMap((unit) => unit.moves)),
