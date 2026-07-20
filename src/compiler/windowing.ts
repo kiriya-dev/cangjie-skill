@@ -58,8 +58,8 @@ function structuralPieces(span: SourceSpan, config: WindowConfig): TextPiece[] {
     if (heading) {
       flush();
       const level = heading[1]?.length ?? 1;
-      headingPath.splice(level - 1);
-      headingPath[level - 1] = heading[2] ?? "Untitled";
+      headingPath.splice(Math.min(level - 1, headingPath.length));
+      headingPath.push(heading[2] ?? "Untitled");
       offset += line.length;
       continue;
     }

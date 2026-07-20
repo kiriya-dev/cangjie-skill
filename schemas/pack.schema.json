@@ -7,16 +7,42 @@
   "properties": {
     "schema_version": { "const": "1.0.0" },
     "compiler_version": { "type": "string", "minLength": 1 },
-    "pack_id": { "type": "string", "pattern": "^pack_" },
+    "pack_id": { "type": "string", "pattern": "^pack_[0-9a-f]{24}$" },
     "name": { "type": "string", "minLength": 1 },
-    "source_set_hash": { "type": "string", "minLength": 1 },
+    "source_set_hash": { "type": "string", "pattern": "^source_set_[0-9a-f]{24}$" },
     "profile": { "enum": ["portable", "deep", "learn", "audit"] },
     "state": { "enum": ["created", "inventoried", "normalized", "windowed", "extracted", "reconciled", "organized", "compiled", "validated", "active", "degraded", "failed", "blocked", "superseded", "retired"] },
-    "providers": { "type": "array" },
-    "degradation_flags": { "type": "array" },
+    "providers": { "type": "array", "items": { "$ref": "#/$defs/provider" } },
+    "degradation_flags": { "type": "array", "items": { "$ref": "#/$defs/degradation" } },
     "created_at": { "type": "string", "format": "date-time" },
     "updated_at": { "type": "string", "format": "date-time" },
-    "last_validation_receipt_id": { "type": "string", "pattern": "^receipt_" }
+    "last_validation_receipt_id": { "type": "string", "pattern": "^receipt_[0-9a-f]{24}$" }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "required": ["provider", "version", "available"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "available": { "type": "boolean" },
+        "model": { "type": "string" },
+        "dimensions": { "type": "integer", "minimum": 1 },
+        "normalization": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "degradation": {
+      "type": "object",
+      "required": ["code", "stage", "reason", "blocking"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "stage": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "blocking": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }

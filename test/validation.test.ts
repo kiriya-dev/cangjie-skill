@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { sha256, stableId } from "../src/domain/ids.js";
 import { validatePack, validatePromotion } from "../src/domain/validation.js";
 import {
   COMPILER_VERSION,
@@ -9,17 +10,28 @@ import {
   type PackData,
 } from "../src/domain/types.js";
 
+const SOURCE_PATH = "/fixture/review.md";
+const SOURCE_TEXT = "Review evidence before publishing.";
+const SOURCE_ID = stableId("source", { path: SOURCE_PATH, externalId: undefined });
+const SOURCE_HASH = sha256(SOURCE_TEXT);
+const TEXT_HASH = sha256(SOURCE_TEXT);
+const SPAN_ID = stableId("span", { sourceId: SOURCE_ID, start: 0, end: SOURCE_TEXT.length, textHash: TEXT_HASH });
+const WINDOW_ID = stableId("window", { fixture: "review" });
+const UNIT_ID = stableId("unit", { fixture: "review" });
+const COMPILE_RECEIPT_ID = stableId("receipt", { fixture: "compile" });
+const VALIDATION_RECEIPT_ID = stableId("receipt", { fixture: "validation" });
+
 function fixtureUnit(overrides: Partial<KnowledgeUnit> = {}): KnowledgeUnit {
   return {
     schema_version: SCHEMA_VERSION,
-    unit_id: "unit_review",
+    unit_id: UNIT_ID,
     version: 1,
     kind: "procedure",
     status: "candidate",
     title: "Review loop",
     statement: "Review evidence before publishing.",
     normalized_statement: "review evidence before publishing",
-    evidence_refs: ["span_review"],
+    evidence_refs: [SPAN_ID],
     source_family_ids: ["family_original"],
     truth_class: "source_claim",
     freshness: "current",
@@ -36,52 +48,71 @@ function fixtureUnit(overrides: Partial<KnowledgeUnit> = {}): KnowledgeUnit {
     alternatives: [],
     action_class: "read_only",
     risk_class: "low",
-    derived_from: ["window_review"],
+    derived_from: [WINDOW_ID],
     supersedes: [],
     ...overrides,
   };
 }
 
-function fixturePack(playEvidence = ["span_review"]): PackData {
+function fixturePack(playEvidence = [SPAN_ID]): PackData {
   const unit = fixtureUnit({ status: "active" });
+  const sources: PackData["sources"] = [{
+    schema_version: SCHEMA_VERSION,
+    source_id: SOURCE_ID,
+    source_hash: SOURCE_HASH,
+    logical_name: "review.md",
+    path: SOURCE_PATH,
+    media_type: "text/markdown",
+    language: "en",
+    status: "supported",
+    trust: "untrusted",
+    allowed_use: "compile",
+    characters: SOURCE_TEXT.length,
+  }];
   return {
     manifest: {
       schema_version: SCHEMA_VERSION,
       compiler_version: COMPILER_VERSION,
-      pack_id: "pack_fixture",
+      pack_id: stableId("pack", { fixture: true }),
       name: "fixture",
-      source_set_hash: "source_set_fixture",
+      source_set_hash: stableId("source_set", sources.map(({ source_id, source_hash, path, status, allowed_use }) => ({
+        source_id,
+        source_hash,
+        path,
+        status,
+        allowed_use,
+      }))),
       profile: "portable",
       state: "active",
       providers: [{ provider: "builtin-hybrid", version: "1", available: true }],
       degradation_flags: [],
       created_at: "2026-07-21T00:00:00.000Z",
       updated_at: "2026-07-21T00:00:00.000Z",
-      last_validation_receipt_id: "receipt_validate",
+      last_validation_receipt_id: VALIDATION_RECEIPT_ID,
     },
-    sources: [{
-      schema_version: SCHEMA_VERSION,
-      source_id: "source_review",
-      source_hash: "hash_review",
-      logical_name: "review.md",
-      path: "review.md",
-      media_type: "text/markdown",
-      language: "en",
-      status: "supported",
-      trust: "untrusted",
-      allowed_use: "compile",
-      characters: 32,
-    }],
+    sources,
     spans: [{
       schema_version: SCHEMA_VERSION,
-      source_span_id: "span_review",
-      source_id: "source_review",
-      source_hash: "hash_review",
-      locator: { source_path: "review.md", heading_path: [], start: 0, end: 32 },
-      text: "Review evidence before publishing.",
-      text_hash: "text_hash",
+      source_span_id: SPAN_ID,
+      source_id: SOURCE_ID,
+      source_hash: SOURCE_HASH,
+      locator: { source_path: SOURCE_PATH, heading_path: [], start: 0, end: SOURCE_TEXT.length },
+      text: SOURCE_TEXT,
+      text_hash: TEXT_HASH,
     }],
-    windows: [],
+    windows: [{
+      schema_version: SCHEMA_VERSION,
+      window_id: WINDOW_ID,
+      source_id: SOURCE_ID,
+      span_ids: [SPAN_ID],
+      heading_path: [],
+      context_header: "Source: review.md | Section: root",
+      text: SOURCE_TEXT,
+      text_hash: TEXT_HASH,
+      input_hash: stableId("input", { fixture: "review" }),
+      batch_id: stableId("batch", { fixture: "review" }),
+      ordinal: 0,
+    }],
     knowledge_units: [unit],
     relations: [],
     contradictions: [],
@@ -128,18 +159,18 @@ function fixturePack(playEvidence = ["span_review"]): PackData {
       risk_class: "low",
       derived_from: [unit.unit_id],
       supersedes: [],
-      compile_receipt_id: "receipt_compile",
+      compile_receipt_id: COMPILE_RECEIPT_ID,
     }],
     receipts: [{
       schema_version: SCHEMA_VERSION,
-      receipt_id: "receipt_compile",
+      receipt_id: COMPILE_RECEIPT_ID,
       type: "compile",
       stage: "compiled",
       input_ids: [unit.unit_id],
-      input_hash: "input_hash",
+      input_hash: stableId("input", { fixture: "compile" }),
       output_ids: [unit.unit_id],
-      output_hash: "output_hash",
-      config_hash: "config_hash",
+      output_hash: stableId("output", { fixture: "compile" }),
+      config_hash: stableId("config", { fixture: "compile" }),
       provider_snapshots: [],
       degradation_flags: [],
       created_at: "2026-07-21T00:00:00.000Z",
@@ -147,14 +178,14 @@ function fixturePack(playEvidence = ["span_review"]): PackData {
       errors: [],
     }, {
       schema_version: SCHEMA_VERSION,
-      receipt_id: "receipt_validate",
+      receipt_id: VALIDATION_RECEIPT_ID,
       type: "validation",
       stage: "validated",
       input_ids: [unit.unit_id],
-      input_hash: "input_hash",
+      input_hash: stableId("input", { fixture: "validate" }),
       output_ids: [],
-      output_hash: "output_hash",
-      config_hash: "config_hash",
+      output_hash: stableId("output", { fixture: "validate" }),
+      config_hash: stableId("config", { fixture: "validate" }),
       provider_snapshots: [],
       degradation_flags: [],
       created_at: "2026-07-21T00:00:00.000Z",
@@ -169,7 +200,7 @@ test("accepts a referentially complete active pack", () => {
 });
 
 test("rejects an active Play unit whose evidence span is missing", () => {
-  const result = validatePack(fixturePack(["span_missing"]));
+  const result = validatePack(fixturePack([stableId("span", { missing: true })]));
   assert.equal(result.ok, false);
   assert.ok(result.errors.some((error) => error.code === "ORPHAN_EVIDENCE"));
 });
@@ -184,4 +215,25 @@ test("deep packs without a semantic provider are explicitly invalid", () => {
   pack.manifest.profile = "deep";
   const result = validatePack(pack);
   assert.ok(result.errors.some((error) => error.code === "DEEP_PROVIDER_MISSING"));
+});
+
+test("rejects schema drift, malformed hashes, invalid locators, duplicate IDs, and orphan links", () => {
+  const pack = fixturePack();
+  (pack.manifest as unknown as Record<string, unknown>).created_at = "not-a-date";
+  (pack.knowledge_units[0] as unknown as Record<string, unknown>).kind = "bogus";
+  (pack.knowledge_units[0] as unknown as Record<string, unknown>).unexpected = true;
+  pack.sources[0]!.source_hash = "short";
+  pack.spans[0]!.text_hash = "short";
+  pack.spans[0]!.locator.start = 40;
+  pack.spans[0]!.locator.end = 2;
+  pack.spans.push({ ...pack.spans[0]!, parent_span_id: stableId("span", { missing: true }) });
+
+  const result = validatePack(pack);
+
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.code === "SCHEMA_INVALID"));
+  assert.ok(result.errors.some((error) => error.code === "HASH_MISMATCH"));
+  assert.ok(result.errors.some((error) => error.code === "LOCATOR_INVALID"));
+  assert.ok(result.errors.some((error) => error.code === "DUPLICATE_ID"));
+  assert.ok(result.errors.some((error) => error.code === "ORPHAN_SPAN_LINK"));
 });

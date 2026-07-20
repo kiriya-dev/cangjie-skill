@@ -3,24 +3,54 @@
   "$id": "https://kiriya.dev/cangjie/schemas/knowledge/1.0.0",
   "title": "Cangjie KnowledgeIR unit",
   "type": "object",
-  "required": ["schema_version", "unit_id", "version", "kind", "status", "title", "statement", "normalized_statement", "evidence_refs", "source_family_ids", "truth_class", "freshness", "confidence", "compiler_pass", "model_identity", "source_instruction"],
+  "required": ["schema_version", "unit_id", "version", "kind", "status", "title", "statement", "normalized_statement", "evidence_refs", "source_family_ids", "truth_class", "freshness", "confidence", "tags", "compiler_pass", "model_identity", "source_instruction", "preconditions", "contraindications", "moves", "stop_conditions", "known_failures", "alternatives", "action_class", "risk_class", "derived_from", "supersedes"],
   "properties": {
     "schema_version": { "const": "1.0.0" },
-    "unit_id": { "type": "string", "pattern": "^unit_" },
+    "unit_id": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" },
     "version": { "type": "integer", "minimum": 1 },
     "kind": { "enum": ["concept", "claim", "procedure", "heuristic", "boundary", "case", "metric", "decision", "actor", "event", "contradiction", "question"] },
     "status": { "enum": ["candidate", "active", "rejected", "superseded", "retired"] },
     "title": { "type": "string", "minLength": 1 },
     "statement": { "type": "string", "minLength": 1 },
     "normalized_statement": { "type": "string", "minLength": 1 },
-    "evidence_refs": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^span_" } },
-    "source_family_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
-    "truth_class": { "enum": ["source_claim", "corroborated", "external_verified", "agent_inference", "contested", "stale"] },
-    "freshness": { "enum": ["current", "stale", "unknown", "not_applicable"] },
-    "confidence": { "type": "object" },
+    "evidence_refs": { "$ref": "#/$defs/spanIds" },
+    "source_family_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "truth_class": { "$ref": "#/$defs/truthClass" },
+    "freshness": { "$ref": "#/$defs/freshness" },
+    "confidence": { "$ref": "#/$defs/confidence" },
+    "tags": { "$ref": "#/$defs/strings" },
     "compiler_pass": { "type": "string", "minLength": 1 },
     "model_identity": { "type": "string", "minLength": 1 },
-    "source_instruction": { "type": "boolean" }
+    "source_instruction": { "type": "boolean" },
+    "preconditions": { "$ref": "#/$defs/strings" },
+    "contraindications": { "$ref": "#/$defs/strings" },
+    "moves": { "$ref": "#/$defs/strings" },
+    "stop_conditions": { "$ref": "#/$defs/strings" },
+    "known_failures": { "$ref": "#/$defs/strings" },
+    "alternatives": { "$ref": "#/$defs/strings" },
+    "action_class": { "$ref": "#/$defs/actionClass" },
+    "risk_class": { "$ref": "#/$defs/riskClass" },
+    "derived_from": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^window_[0-9a-f]{24}$" } },
+    "supersedes": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" } }
   },
-  "additionalProperties": true
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "spanIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" } },
+    "truthClass": { "enum": ["source_claim", "corroborated", "external_verified", "agent_inference", "contested", "stale"] },
+    "freshness": { "enum": ["current", "stale", "unknown", "not_applicable"] },
+    "actionClass": { "enum": ["read_only", "local_mutation", "network", "publish", "credential", "payment"] },
+    "riskClass": { "enum": ["none", "low", "medium", "high"] },
+    "confidence": {
+      "type": "object",
+      "required": ["source_support", "source_diversity", "completeness"],
+      "properties": {
+        "source_support": { "type": "number", "minimum": 0 },
+        "source_diversity": { "type": "number", "minimum": 0 },
+        "completeness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "verifier": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
 }

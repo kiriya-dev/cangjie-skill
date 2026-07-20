@@ -323,13 +323,14 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     ],
   };
   const validation = validationReceipt(draft);
+  const preliminary = validatePack(draft);
+  validation.output_hash = stableId("validation_output", preliminary);
+  validation.metrics = { errors: preliminary.errors.length, warnings: preliminary.warnings.length };
+  validation.errors = preliminary.errors.map((error) => `${error.code}:${error.path}`);
   draft.receipts.push(validation);
   draft.manifest.last_validation_receipt_id = validation.receipt_id;
-  draft.manifest.state = "active";
+  draft.manifest.state = preliminary.ok ? "active" : "degraded";
   const result = validatePack(draft);
-  validation.output_hash = stableId("validation_output", result);
-  validation.metrics = { errors: result.errors.length, warnings: result.warnings.length };
-  validation.errors = result.errors.map((error) => `${error.code}:${error.path}`);
   if (!result.ok) draft.manifest.state = "degraded";
   const currentGraph = dependencyGraph(draft);
   const combinedGraph: DependencyGraph = { ...previousGraph };

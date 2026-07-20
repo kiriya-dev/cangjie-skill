@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/window/1.0.0",
+  "type": "object",
+  "required": ["schema_version", "window_id", "source_id", "span_ids", "heading_path", "context_header", "text", "text_hash", "input_hash", "batch_id", "ordinal"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "window_id": { "type": "string", "pattern": "^window_[0-9a-f]{24}$" },
+    "source_id": { "type": "string", "pattern": "^source_[0-9a-f]{24}$" },
+    "span_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" } },
+    "heading_path": { "type": "array", "items": { "type": "string" } },
+    "context_header": { "type": "string" },
+    "text": { "type": "string" },
+    "text_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "input_hash": { "type": "string", "pattern": "^input_[0-9a-f]{24}$" },
+    "batch_id": { "type": "string", "pattern": "^batch_[0-9a-f]{24}$" },
+    "ordinal": { "type": "integer", "minimum": 0 }
+  },
+  "additionalProperties": false
+}

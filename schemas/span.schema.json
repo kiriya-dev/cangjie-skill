@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/span/1.0.0",
+  "type": "object",
+  "required": ["schema_version", "source_span_id", "source_id", "source_hash", "locator", "text", "text_hash"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "source_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" },
+    "source_id": { "type": "string", "pattern": "^source_[0-9a-f]{24}$" },
+    "source_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "locator": {
+      "type": "object",
+      "required": ["source_path", "heading_path", "start", "end"],
+      "properties": {
+        "source_path": { "type": "string", "minLength": 1 },
+        "heading_path": { "type": "array", "items": { "type": "string" } },
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 },
+        "line_start": { "type": "integer", "minimum": 1 },
+        "line_end": { "type": "integer", "minimum": 1 },
+        "timestamp_start": { "type": "number", "minimum": 0 },
+        "timestamp_end": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "text": { "type": "string" },
+    "text_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "parent_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" },
+    "previous_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" },
+    "next_span_id": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" }
+  },
+  "additionalProperties": false
+}
