@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cangjie Playable Knowledge"
+  short_description: "Compile and play governed long-form knowledge"
+  default_prompt: "Use $cangjie-skill to compile these sources into one evidence-linked Playable Knowledge Pack and apply it to my goal."

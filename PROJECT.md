@@ -12,7 +12,7 @@
 
 ## 状态
 
-- **Phase**: planning
+- **Phase**: developing
 - **Started**: 2026-07-21
 - **Design**: `docs/superpowers/specs/2026-07-21-cangjie-playable-knowledge-design.md`
 - **Upstream**: `https://github.com/kangarooking/cangjie-skill.git`
