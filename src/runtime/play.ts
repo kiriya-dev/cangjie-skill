@@ -64,8 +64,10 @@ function stateAllowed(unit: KnowledgeUnit, currentState: PlayRequest["current_st
 
 function eligibleKnowledge(pack: PackData, request: PlayRequest): KnowledgeUnit[] {
   const allowedActions = request.allowed_actions === undefined ? undefined : new Set(request.allowed_actions);
+  const activePlayIds = new Set(pack.play_units.filter((unit) => unit.status === "active").map((unit) => unit.unit_id));
   return pack.knowledge_units.filter((unit) =>
-    (unit.status === "active" || unit.status === "candidate")
+    unit.status === "active"
+    && activePlayIds.has(unit.unit_id)
     && (allowedActions === undefined || allowedActions.has(unit.action_class))
     && evidenceAllowed(unit, request.evidence_policy)
     && (!request.freshness_required || unit.freshness === "current")
@@ -74,6 +76,7 @@ function eligibleKnowledge(pack: PackData, request: PlayRequest): KnowledgeUnit[
 }
 
 export function play(pack: PackData, request: PlayRequest): PlayPlan {
+  if (pack.manifest.state !== "active") throw new Error(`PACK_NOT_ACTIVE:${pack.manifest.state}`);
   const route = routePlayMode(request);
   const depth = clampInteger(request.depth, 2, 0, 5);
   const breadth = clampInteger(request.breadth, 8, 1, 50);

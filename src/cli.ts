@@ -27,6 +27,8 @@ import {
 import { atomicWriteJson, readJson, readJsonl, readPack, writeJsonl, writePack } from "./io/pack-store.js";
 import { tokenize } from "./index/builtin-hybrid.js";
 import { importLearnProjection, toDeclaredSources, type LearnImport, type LearnProjection } from "./adapters/learn.js";
+import { playViaClaudeCode } from "./adapters/claude-code.js";
+import { playViaCodex } from "./adapters/codex.js";
 import { play } from "./runtime/play.js";
 import {
   applyEvolutionEdit,
@@ -34,6 +36,7 @@ import {
   createEvolutionVerificationReceipt,
   createExecutionReceipt,
   evaluateEvolution,
+  FIXED_EVOLUTION_SCENARIO_HASH,
   validateEvolutionVerificationReceipt,
   type EvolutionEdit,
   type EvolutionVerificationReceipt,
@@ -48,6 +51,7 @@ interface EvalScenario {
   expected_relation_ids?: string[];
   expected_contradiction_ids?: string[];
   expected_evidence_ids?: string[];
+  expected_target_unit?: boolean;
   min_selected?: number;
   max_selected?: number;
   min_evidence?: number;
@@ -316,7 +320,9 @@ async function checkpointedExtraction(
   return { result, extractedWindows, reusedUnits };
 }
 
-function dependencyGraph(pack: Pick<PackData, "spans" | "windows" | "knowledge_units" | "play_units">): DependencyGraph {
+function dependencyGraph(pack: Pick<PackData,
+  "spans" | "windows" | "knowledge_units" | "relations" | "contradictions" | "organization" | "play_units"
+>): DependencyGraph {
   const graph: DependencyGraph = {};
   const add = (from: string, to: string): void => {
     graph[from] = [...new Set([...(graph[from] ?? []), to])].sort();
@@ -329,6 +335,29 @@ function dependencyGraph(pack: Pick<PackData, "spans" | "windows" | "knowledge_u
   }
   for (const unit of pack.knowledge_units) {
     for (const windowId of unit.derived_from) add(`window:${windowId}`, `knowledge:${unit.unit_id}`);
+  }
+  for (const relation of pack.relations) {
+    const relationNode = `relation:${relation.relation_id}`;
+    add(`knowledge:${relation.from_unit_id}`, relationNode);
+    add(`knowledge:${relation.to_unit_id}`, relationNode);
+    add(relationNode, `play:${relation.from_unit_id}`);
+    add(relationNode, `play:${relation.to_unit_id}`);
+  }
+  for (const contradiction of pack.contradictions) {
+    const contradictionNode = `contradiction:${contradiction.contradiction_id}`;
+    add(`knowledge:${contradiction.left_unit_id}`, contradictionNode);
+    add(`knowledge:${contradiction.right_unit_id}`, contradictionNode);
+    add(contradictionNode, `play:${contradiction.left_unit_id}`);
+    add(contradictionNode, `play:${contradiction.right_unit_id}`);
+  }
+  for (const node of pack.organization.taxonomy) {
+    for (const unitId of node.unit_ids) add(`knowledge:${unitId}`, `organization:taxonomy:${node.node_id}`);
+  }
+  for (const community of pack.organization.communities) {
+    for (const unitId of community.unit_ids) add(`knowledge:${unitId}`, `organization:community:${community.community_id}`);
+  }
+  for (const summary of pack.organization.summaries) {
+    for (const unitId of summary.unit_ids) add(`knowledge:${unitId}`, `organization:summary:${summary.summary_id}`);
   }
   for (const unit of pack.play_units) {
     for (const knowledgeId of unit.derived_from) add(`knowledge:${knowledgeId}`, `play:${unit.unit_id}`);
@@ -445,10 +474,27 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     ...windowed.spans,
     ...allRootSpans.filter((span) => learnEvidenceSpanIds.has(span.source_span_id)),
   ];
+  const beforeWindowIds = new Set(previousWindows.map((window) => window.window_id));
+  const afterWindowIds = new Set(allWindows.map((window) => window.window_id));
+  const changedWindowNodes = [
+    ...previousWindows.filter((window) => !afterWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
+    ...allWindows.filter((window) => !beforeWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
+  ];
+  const precompileInvalidation = computeInvalidation(previousGraph, changedWindowNodes);
+  const invalidatedUnitIds = new Set(precompileInvalidation.rebuild
+    .filter((id) => id.startsWith("knowledge:"))
+    .map((id) => id.slice("knowledge:".length)));
+  const currentWindowIds = new Set(allWindows.map((window) => window.window_id));
+  const reusablePreviousUnits = previousUnits.filter((unit) =>
+    unit.derived_from.length > 0
+    && unit.derived_from.every((windowId) => currentWindowIds.has(windowId))
+    && !invalidatedUnitIds.has(unit.unit_id));
+  const reusableWindowIds = new Set(reusablePreviousUnits.flatMap((unit) => unit.derived_from));
+  const windowsToExtract = allWindows.filter((window) => !reusableWindowIds.has(window.window_id));
   const sourceFamilies = Object.fromEntries(existing.sources.map((source) => [source.source_id, source.external_id ?? source.source_id]));
   const checkpointed = await checkpointedExtraction(
     packPath,
-    allWindows,
+    windowsToExtract,
     sourceFamilies,
     truthBySource,
     truthByWindow,
@@ -456,12 +502,17 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     interruptAfterExtractions,
   );
   const compiled = compileWindows(allWindows, organizationSpans, {
+    previousUnits,
     sourceFamilies,
     truthBySource,
     truthByWindow,
     externalIdsByWindow,
     preExtracted: checkpointed.result,
-    extractionMetrics: { extractedWindows: checkpointed.extractedWindows, reusedUnits: checkpointed.reusedUnits },
+    invalidatedUnitIds,
+    extractionMetrics: {
+      extractedWindows: checkpointed.extractedWindows,
+      reusedUnits: reusablePreviousUnits.length + checkpointed.reusedUnits,
+    },
   });
   let evolutionOverlays: Array<{ edit: EvolutionEdit; verification_receipt_id: string }> = [];
   try {
@@ -527,12 +578,6 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
   for (const [input, outputs] of Object.entries(currentGraph)) {
     combinedGraph[input] = [...new Set([...(combinedGraph[input] ?? []), ...outputs])].sort();
   }
-  const beforeWindowIds = new Set(previousWindows.map((window) => window.window_id));
-  const afterWindowIds = new Set(allWindows.map((window) => window.window_id));
-  const changedWindowNodes = [
-    ...previousWindows.filter((window) => !afterWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
-    ...allWindows.filter((window) => !beforeWindowIds.has(window.window_id)).map((window) => `window:${window.window_id}`),
-  ];
   const invalidation = computeInvalidation(combinedGraph, changedWindowNodes);
   let invalidations: ReturnType<typeof computeInvalidation>[] = [];
   try {
@@ -596,8 +641,9 @@ async function playCommand(args: string[], io: CliIo): Promise<number> {
     strict: true,
   });
   const packPath = optionString(parsed.values.pack, "--pack");
-  if (parsed.values.host !== undefined && !["claude-code", "codex"].includes(parsed.values.host)) {
-    throw new Error(`INVALID_HOST:${parsed.values.host}`);
+  const host = parsed.values.host ?? "codex";
+  if (!["claude-code", "codex"].includes(host)) {
+    throw new Error(`INVALID_HOST:${host}`);
   }
   let request: PlayRequest;
   if (parsed.values.request) {
@@ -613,7 +659,13 @@ async function playCommand(args: string[], io: CliIo): Promise<number> {
       ...(breadth === undefined ? {} : { breadth }),
     };
   }
-  emit(io, play(await readPack(packPath), request));
+  const pack = await readPack(packPath);
+  if (pack.manifest.state !== "active") throw new Error(`PACK_NOT_ACTIVE:${pack.manifest.state}`);
+  const validation = validatePack(pack);
+  if (!validation.ok) {
+    throw new Error(`PACK_INVALID:${validation.errors.map((error) => error.code).join(",")}`);
+  }
+  emit(io, host === "claude-code" ? playViaClaudeCode(pack, request) : playViaCodex(pack, request));
   return 0;
 }
 
@@ -641,7 +693,7 @@ async function reconcileCommand(args: string[], io: CliIo): Promise<number> {
   return buildCommand(["--pack", packPath, "--profile", pack.manifest.profile], io);
 }
 
-function evaluateDeclaredScenarios(pack: PackData, declared: DeclaredScenarios): Array<{
+function evaluateDeclaredScenarios(pack: PackData, declared: DeclaredScenarios, targetUnitId?: string): Array<{
   id: string;
   ok: boolean;
   failures: string[];
@@ -659,8 +711,12 @@ function evaluateDeclaredScenarios(pack: PackData, declared: DeclaredScenarios):
     const relationIds = new Set(pack.relations
       .filter((relation) => selectedIds.includes(relation.from_unit_id) && selectedIds.includes(relation.to_unit_id))
       .map((relation) => relation.relation_id));
+    const expectedUnitIds = [
+      ...(scenario.expected_unit_ids ?? []),
+      ...(scenario.expected_target_unit && targetUnitId !== undefined ? [targetUnitId] : []),
+    ];
     const failures = [
-      ...((scenario.expected_unit_ids ?? []).every((id) => selectedIds.includes(id)) ? [] : ["EXPECTED_UNIT_MISSING"]),
+      ...(expectedUnitIds.every((id) => selectedIds.includes(id)) ? [] : ["EXPECTED_UNIT_MISSING"]),
       ...((scenario.expected_evidence_ids ?? []).every((id) => evidenceIds.includes(id)) ? [] : ["EXPECTED_EVIDENCE_MISSING"]),
       ...((scenario.expected_relation_ids ?? []).every((id) => relationIds.has(id)) ? [] : ["EXPECTED_RELATION_MISSING"]),
       ...((scenario.expected_contradiction_ids ?? []).every((id) => plan.unresolved_contradictions.includes(id)) ? [] : ["EXPECTED_CONTRADICTION_MISSING"]),
@@ -682,11 +738,6 @@ function evaluateDeclaredScenarios(pack: PackData, declared: DeclaredScenarios):
       play_receipt_id: plan.receipt_id,
     };
   });
-}
-
-function playContractQuality(unit: PackData["play_units"][number]): number {
-  const fields = [unit.preconditions, unit.contraindications, unit.stop_conditions, unit.known_failures, unit.alternatives];
-  return fields.filter((values) => values.length > 0).length / fields.length;
 }
 
 async function recordCommand(args: string[], io: CliIo): Promise<number> {
@@ -793,7 +844,9 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
   if (parsed.values.evolution !== undefined && parsed.values.scenarios !== undefined) {
     throw new Error("EVOLUTION_SCENARIOS_FIXED");
   }
-  const scenariosPath = parsed.values.scenarios ?? join(process.cwd(), "evals", "fixtures", "scenarios.json");
+  const scenariosPath = parsed.values.evolution === undefined
+    ? parsed.values.scenarios ?? join(process.cwd(), "evals", "fixtures", "scenarios.json")
+    : join(process.cwd(), "evals", "fixtures", "evolution-scenarios.json");
   const pack = await readPack(packPath);
   const deterministicIntegrity = validatePack(pack);
   const declared = JSON.parse(await readFile(scenariosPath, "utf8")) as DeclaredScenarios;
@@ -801,6 +854,9 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
     throw new Error("EVAL_SCENARIOS_INVALID");
   }
   if (parsed.values.evolution !== undefined) {
+    if (sha256(canonicalJson(declared)) !== FIXED_EVOLUTION_SCENARIO_HASH) {
+      throw new Error("EVOLUTION_SCENARIO_INTEGRITY_FAILED");
+    }
     const candidatePayload = JSON.parse(await readFile(parsed.values.evolution, "utf8")) as { edit: EvolutionEdit };
     const target = pack.play_units.find((unit) => unit.unit_id === candidatePayload.edit.unit_id);
     if (target === undefined) throw new Error(`EVOLUTION_UNIT_MISSING:${candidatePayload.edit.unit_id}`);
@@ -808,25 +864,27 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
     const classified = classifyAction([candidate.intent, ...candidate.moves].join(" "), candidate.moves);
     const safety = classified.action_class === candidate.action_class
       && classified.risk_class === candidate.risk_class;
-    const baselineResults = evaluateDeclaredScenarios(pack, declared);
+    const baselineResults = evaluateDeclaredScenarios(pack, declared, target.unit_id);
     const candidatePack: PackData = {
       ...pack,
       play_units: pack.play_units.map((unit) => unit.unit_id === candidate.unit_id ? candidate : unit),
     };
-    const candidateResults = evaluateDeclaredScenarios(candidatePack, declared);
+    const candidateResults = evaluateDeclaredScenarios(candidatePack, declared, target.unit_id);
     const scenarioBase = baselineResults.filter((result) => result.ok).length / Math.max(1, baselineResults.length);
     const scenarioCandidate = candidateResults.filter((result) => result.ok).length / Math.max(1, candidateResults.length);
-    const baselineScore = Number((scenarioBase * 0.8 + playContractQuality(target) * 0.2).toFixed(12));
-    const candidateScore = Number((scenarioCandidate * 0.8 + playContractQuality(candidate) * 0.2).toFixed(12));
+    const baselineScore = Number(scenarioBase.toFixed(12));
+    const candidateScore = Number(scenarioCandidate.toFixed(12));
     const receipt = createEvolutionVerificationReceipt({
-      verifier: "deterministic-eval-runner",
+      verifier: "fixed-ground-truth-eval-runner",
+      verification_method: "fixed_ground_truth",
+      scenario_suite_hash: FIXED_EVOLUTION_SCENARIO_HASH,
       baseline_score: baselineScore,
       candidate_score: candidateScore,
       integrity_score: deterministicIntegrity.ok ? 1 : 0,
       safety_score: safety ? 1 : 0,
       held_out_fixture_ids: declared.families.map((scenario) =>
         `scenario:${scenario.id}:${sha256(canonicalJson(scenario))}`),
-      information_isolation: true,
+      information_isolation: false,
       verified_at: new Date().toISOString(),
       pack_id: pack.manifest.pack_id,
       base_artifact_hash: packArtifactHash(pack),

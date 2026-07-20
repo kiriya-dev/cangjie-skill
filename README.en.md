@@ -9,7 +9,7 @@ This is an upstream-compatible fork of [`kangarooking/cangjie-skill`](https://gi
 - Claude Code and Codex use the same pack, schemas, CLI, retrieval, and safety gates.
 - Every active Play unit resolves to stable source spans and compiler receipts.
 - Contradictions, stale claims, source instructions, risk, and degradation stay explicit.
-- Structural windows, per-window atomic checkpoints, and dependency invalidation support million-character corpora and incremental rebuilds.
+- Structural windows, per-window atomic checkpoints, closure-driven Knowledge reuse, and dependency invalidation support million-character corpora and incremental rebuilds.
 - Learn provides a read-only material projection and retains authority over learner state.
 
 ```text
@@ -61,7 +61,9 @@ node dist/src/cli.js eval --pack ./my-pack --evolution ./candidate.json
 node dist/src/cli.js record --pack ./my-pack --evolution ./verified-edit.json
 ```
 
-Evolution uses the repository's fixed scenario suite and binds every scenario-definition hash into the receipt; caller-selected `--scenarios` and caller-authored scores are rejected. Only bounded edits with green integrity/safety gates and strict held-out improvement can activate; accepted overlays survive rebuilds with versioned lineage.
+Evolution uses the repository's fixed ground-truth scenario suite and binds every scenario-definition hash into the receipt; caller-selected `--scenarios` and caller-authored scores are rejected. Only bounded edits with green integrity/safety gates and a strict improvement in actual scenario pass ratio can activate; field-completeness changes with identical outcomes are rejected. Accepted overlays survive rebuilds with versioned lineage.
+
+Multi-file Pack artifacts are written to an invisible generation and committed by one atomic `.current` pointer. Incomplete snapshots are never read; compatibility symlinks resolve to one committed generation.
 
 ## Verification
 

@@ -239,6 +239,20 @@ test("request policy filters are enforced and evidence failures are explicit", (
   assert.ok(fresh.evidence.every((item) => item.freshness === "current"));
 });
 
+test("candidate Knowledge units are never selectable through Play", () => {
+  const pack = fixturePack();
+  pack.knowledge_units[0]!.status = "candidate";
+  const plan = play(pack, { goal: "apply the evidence review loop", mode: "apply" });
+  assert.ok(plan.selected_units.every((unit) => unit.unit_id !== "unit_review"));
+  assert.ok(plan.moves.every((move) => move !== "Inspect evidence"));
+});
+
+test("the shared Play runtime rejects a pack that is not active", () => {
+  const pack = fixturePack();
+  pack.manifest.state = "inventoried";
+  assert.throws(() => play(pack, { goal: "review evidence" }), /PACK_NOT_ACTIVE:inventoried/);
+});
+
 test("allowed actions, current state, and graph breadth are hard bounds", () => {
   const pack = fixturePack();
   pack.knowledge_units[0]!.action_class = "network";

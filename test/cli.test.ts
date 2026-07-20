@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -49,6 +49,39 @@ test("CLI ingests, builds, validates, plays, and inspects one portable pack", as
     unresolved_contradiction_ids: [],
     incomplete_procedure_ids: [],
   });
+});
+
+test("CLI refuses Play after re-ingest until the new source set is rebuilt and activated", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-reingest-play-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const packPath = await buildCliFixture(directory);
+  const source = join(directory, "review.md");
+
+  assert.equal((await invokeCli(["ingest", "--pack", packPath, "--source", source])).code, 0);
+  const result = await invokeCli([
+    "play", "--pack", packPath, "--goal", "apply evidence review", "--mode", "apply", "--host", "codex",
+  ]);
+
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /PACK_NOT_ACTIVE:inventoried/);
+});
+
+test("pack commits switch one generation pointer and ignore incomplete snapshots", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-cli-transaction-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const packPath = await buildCliFixture(directory);
+  const firstPointer = await readlink(join(packPath, ".current"));
+  assert.equal((await lstat(join(packPath, "cangjie.pack.json"))).isSymbolicLink(), true);
+
+  const interrupted = join(packPath, ".snapshots", ".interrupted");
+  await mkdir(interrupted, { recursive: true });
+  await writeFile(join(interrupted, "cangjie.pack.json"), "{\"state\":\"active\"}\n", "utf8");
+  assert.equal((await readPack(packPath)).manifest.state, "active");
+
+  const rebuilt = await invokeCli(["build", "--pack", packPath, "--profile", "portable"]);
+  assert.equal(rebuilt.code, 0, rebuilt.stderr);
+  assert.notEqual(await readlink(join(packPath, ".current")), firstPointer);
+  assert.equal((await readPack(packPath)).manifest.state, "active");
 });
 
 test("CLI rejects unknown commands with structured diagnostics on stderr", async () => {
@@ -129,8 +162,12 @@ test("CLI re-ingest performs persisted incremental compilation and writes invali
   assert.ok(output.metrics.reused_units > 0);
   assert.ok(invalidations.length > 0);
   assert.ok(invalidations.at(-1)!.rebuild.length > 0);
+  assert.ok(invalidations.at(-1)!.rebuild.some((id) => id.startsWith("organization:")));
   const beforeIds = new Set(before.knowledge_units.map((unit) => unit.unit_id));
   assert.ok(after.knowledge_units.filter((unit) => beforeIds.has(unit.unit_id)).length >= 19);
+  const extractionReceipt = after.receipts.find((receipt) => receipt.stage === "extracted")!;
+  assert.ok(extractionReceipt.input_ids.length < after.windows.length);
+  assert.ok(extractionReceipt.metrics.reused_units! >= 19);
 });
 
 test("CLI resumes extraction from atomically persisted checkpoints after interruption", async (context) => {
@@ -210,10 +247,16 @@ test("CLI applies independently verified evolution and buffers rejected candidat
   const rejectedPath = join(directory, "rejected.json");
   const acceptedCandidate = join(directory, "accepted-candidate.json");
   const rejectedCandidate = join(directory, "rejected-candidate.json");
-  const acceptedEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Verifier regression" }] };
+  const contractOnlyCandidate = join(directory, "contract-only-candidate.json");
+  const acceptedEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/signals/-", value: "evolution-retrieval-proof-7349" }] };
   const rejectedEdit = { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/stop_conditions/0", value: unit.stop_conditions[0] }] };
+  const contractOnlyEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Completeness only" }] };
   await writeFile(acceptedCandidate, JSON.stringify({ edit: acceptedEdit }), "utf8");
   await writeFile(rejectedCandidate, JSON.stringify({ edit: rejectedEdit }), "utf8");
+  await writeFile(contractOnlyCandidate, JSON.stringify({ edit: contractOnlyEdit }), "utf8");
+  const contractOnly = await invokeCli(["eval", "--pack", packPath, "--evolution", contractOnlyCandidate]);
+  assert.equal((contractOnly.json as { eligible: boolean }).eligible, false);
+  assert.equal((contractOnly.json as { decision: { reason: string } }).decision.reason, "NO_STRICT_HELD_OUT_IMPROVEMENT");
   const acceptedVerification = await invokeCli(["eval", "--pack", packPath, "--evolution", acceptedCandidate]);
   const acceptedVerificationId = (acceptedVerification.json as { verification_receipt: { receipt_id: string } }).verification_receipt.receipt_id;
   await writeFile(acceptedPath, JSON.stringify({ edit: acceptedEdit, verification_receipt_id: acceptedVerificationId }), "utf8");
@@ -229,14 +272,14 @@ test("CLI applies independently verified evolution and buffers rejected candidat
   assert.equal(accepted.code, 0, accepted.stderr);
   assert.equal(rejected.code, 1);
   assert.equal(after.play_units[0]?.version, unit.version + 1);
-  assert.ok(after.play_units[0]?.known_failures.includes("Verifier regression"));
+  assert.ok(after.play_units[0]?.signals.includes("evolution-retrieval-proof-7349"));
   assert.equal(buffer.at(-1)?.decision.reason, "NO_STRICT_HELD_OUT_IMPROVEMENT");
   assert.equal(after.receipts.filter((receipt) => receipt.type === "evolution").length, 2);
   assert.equal((await invokeCli(["validate", "--pack", packPath])).code, 0);
   assert.equal((await invokeCli(["build", "--pack", packPath, "--profile", "portable"])).code, 0);
   const rebuilt = await readPack(packPath);
   assert.equal(rebuilt.play_units[0]?.version, unit.version + 1);
-  assert.ok(rebuilt.play_units[0]?.known_failures.includes("Verifier regression"));
+  assert.ok(rebuilt.play_units[0]?.signals.includes("evolution-retrieval-proof-7349"));
 });
 
 test("CLI rejects caller-authored evolution scores and reclassified unsafe moves", async (context) => {

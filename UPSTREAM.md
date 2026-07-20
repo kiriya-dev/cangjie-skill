@@ -33,6 +33,7 @@ npm test
 npm run typecheck
 npm run build
 npm run eval
+npm run validate:skill
 python3 /Users/arianx/.codex/skills/.system/skill-creator/scripts/quick_validate.py .
 git diff --check upstream/main...HEAD
 ```

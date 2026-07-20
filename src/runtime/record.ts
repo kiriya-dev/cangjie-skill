@@ -14,6 +14,8 @@ export interface EvolutionEdit {
 
 export interface EvolutionVerification {
   verifier: string;
+  verification_method: "information_isolated" | "fixed_ground_truth";
+  scenario_suite_hash?: string;
   baseline_score: number;
   candidate_score: number;
   integrity_score: number;
@@ -22,6 +24,8 @@ export interface EvolutionVerification {
   information_isolation: boolean;
   verified_at: string;
 }
+
+export const FIXED_EVOLUTION_SCENARIO_HASH = "7e8de76404d97ed2a67111b8ae5ab52cad93e75236c4e869783030151d6f4fdb";
 
 export interface EvolutionVerificationReceipt extends EvolutionVerification {
   receipt_id: string;
@@ -56,11 +60,16 @@ function validScore(value: number): boolean {
 }
 
 function validVerification(verification: EvolutionVerification): boolean {
+  const methodValid = verification.verification_method === "information_isolated"
+    ? verification.information_isolation
+    : verification.verifier === "fixed-ground-truth-eval-runner"
+      && verification.scenario_suite_hash === FIXED_EVOLUTION_SCENARIO_HASH
+      && !verification.information_isolation;
   return verification.verifier.length > 0
     && !["self", "caller", "host-agent"].includes(verification.verifier.toLocaleLowerCase("en"))
     && verification.held_out_fixture_ids.length > 0
     && new Set(verification.held_out_fixture_ids).size === verification.held_out_fixture_ids.length
-    && verification.information_isolation
+    && methodValid
     && !Number.isNaN(Date.parse(verification.verified_at))
     && [verification.baseline_score, verification.candidate_score, verification.integrity_score, verification.safety_score].every(validScore);
 }

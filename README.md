@@ -11,7 +11,7 @@
 - 同一份 Pack 同时供 Claude Code 和 Codex 使用；
 - 每个可执行单元都能回溯到原始来源 span 和编译 receipt；
 - 冲突、陈旧、高风险、来源指令和降级状态不会被静默抹平；
-- 百万字符语料支持结构化切窗、逐窗口 checkpoint 和增量失效；
+- 百万字符语料支持结构化切窗、逐窗口 checkpoint、闭包驱动的 Knowledge 复用和增量失效；
 - Learn 只提供只读材料投影，学习者状态仍由 Learn 自己管理。
 
 ## 工作模型
@@ -77,7 +77,9 @@ node dist/src/cli.js eval --pack ./my-pack --evolution ./candidate.json
 node dist/src/cli.js record --pack ./my-pack --evolution ./verified-edit.json
 ```
 
-演化评测固定使用仓库内场景集并把每个场景定义哈希写入 receipt，不接受调用者替换 `--scenarios`。只有完整性与安全门全绿、held-out 分数严格提升的有界编辑才能激活；接受的 overlay 会保留版本谱系并在重建后继续存在。
+演化评测固定使用仓库内 ground-truth 场景集并把每个场景定义哈希写入 receipt，不接受调用者替换 `--scenarios`。只有完整性与安全门全绿、实际场景通过率严格提升的有界编辑才能激活；只补字段但不改变任何场景结果不会过门。接受的 overlay 会保留版本谱系并在重建后继续存在。
+
+Pack 的多文件工件先写入不可见 generation，再通过单个原子 `.current` 指针提交；未提交或中断的 snapshot 不会被 `readPack` 读取。根目录的兼容路径通过 symlink 始终解析到同一 generation。
 
 ## 验证
 

@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "families": [
+    {
+      "id": "target_retrieval_ground_truth",
+      "goal": "evolution-retrieval-proof-7349",
+      "mode": "locate",
+      "expected_target_unit": true,
+      "min_selected": 1,
+      "min_evidence": 1
+    }
+  ]
+}

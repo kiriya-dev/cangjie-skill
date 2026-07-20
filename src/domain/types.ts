@@ -158,6 +158,11 @@ export interface KnowledgeUnit {
   derived_from: string[];
   supersedes: string[];
   external_ids?: string[];
+  external_provenance?: Array<{
+    external_id: string;
+    truth_class: TruthClass;
+    evidence_refs: string[];
+  }>;
 }
 
 export interface KnowledgeRelation {
@@ -406,6 +411,7 @@ export interface PlayPlan {
   degradation_flags: DegradationFlag[];
   budgets: { depth: number; breadth: number };
   read_only: true;
+  host_adapter?: "claude-code:v1" | "codex:v1";
 }
 
 export interface ValidationIssue {

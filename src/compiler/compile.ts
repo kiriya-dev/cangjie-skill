@@ -25,6 +25,7 @@ export interface CompileOptions {
   truthByWindow?: Readonly<Record<string, TruthClass>>;
   externalIdsByWindow?: Readonly<Record<string, string[]>>;
   preExtracted?: ExtractionResult;
+  invalidatedUnitIds?: ReadonlySet<string>;
   extractionMetrics?: { extractedWindows: number; reusedUnits: number };
 }
 
@@ -45,9 +46,10 @@ export function compileWindows(
   options: CompileOptions = {},
 ): CompileResult {
   const currentWindowIds = new Set(windows.map((window) => window.window_id));
-  const reusableUnits = options.preExtracted === undefined ? (options.previousUnits ?? []).filter((unit) =>
+  const reusableUnits = (options.previousUnits ?? []).filter((unit) =>
     unit.derived_from.length > 0 && unit.derived_from.every((windowId) => currentWindowIds.has(windowId))
-  ) : [];
+    && !options.invalidatedUnitIds?.has(unit.unit_id)
+  );
   const reusedWindowIds = new Set(reusableUnits.flatMap((unit) => unit.derived_from));
   const windowsToExtract = windows.filter((window) => !reusedWindowIds.has(window.window_id));
   const extracted = options.preExtracted ?? extractCandidates(windowsToExtract, options.sourceFamilies, {
@@ -88,7 +90,7 @@ export function compileWindows(
   const extractionReceipt = stageReceipt(
     "extracted",
     "pass",
-    (options.preExtracted === undefined ? windowsToExtract : windows).map((window) => window.window_id),
+    windowsToExtract.map((window) => window.window_id),
     [...extracted.candidates.map((unit) => unit.unit_id), ...extracted.rejected.map((item) => item.unit_id)],
     extracted,
     {

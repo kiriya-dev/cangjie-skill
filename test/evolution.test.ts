@@ -5,6 +5,7 @@ import { createExecutionReceipt, evaluateEvolution } from "../src/runtime/record
 
 const verified = {
   verifier: "independent-eval-runner",
+  verification_method: "information_isolated" as const,
   baseline_score: 0.9,
   candidate_score: 0.9,
   integrity_score: 1,

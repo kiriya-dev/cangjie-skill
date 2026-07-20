@@ -87,6 +87,42 @@ test("exact duplicate claims merge evidence without pretending source families a
   assert.equal(result.units[0]?.truth_class, "source_claim");
 });
 
+test("duplicate Learn claims preserve claim-level truth provenance without upgrading annotated evidence", () => {
+  const text = "Evidence review prevents unsupported publication.";
+  const verified = window("learn_verified", text);
+  const annotated = window("learn_annotated", text);
+  const result = compileWindows(
+    [verified, annotated],
+    [span("span_learn_verified", text), span("span_learn_annotated", text)],
+    {
+      sourceFamilies: {
+        [verified.source_id]: "learn:source:verified",
+        [annotated.source_id]: "learn:source:annotated",
+      },
+      truthByWindow: {
+        [verified.window_id]: "external_verified",
+        [annotated.window_id]: "source_claim",
+      },
+      externalIdsByWindow: {
+        [verified.window_id]: ["learn:claim:verified"],
+        [annotated.window_id]: ["learn:claim:annotated"],
+      },
+    },
+  );
+
+  assert.equal(result.units.length, 1);
+  assert.equal(result.units[0]?.truth_class, "source_claim");
+  assert.deepEqual(result.units[0]?.external_provenance, [{
+    external_id: "learn:claim:annotated",
+    truth_class: "source_claim",
+    evidence_refs: ["span_learn_annotated"],
+  }, {
+    external_id: "learn:claim:verified",
+    truth_class: "external_verified",
+    evidence_refs: ["span_learn_verified"],
+  }]);
+});
+
 test("same-titled procedures with opposite moves remain separate variants", () => {
   const destructive = [
     "Review Loop",

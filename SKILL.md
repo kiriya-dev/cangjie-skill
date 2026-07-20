@@ -65,7 +65,7 @@ node dist/src/cli.js validate --pack <pack-path>
 
 Use `deep` only when an available semantic provider is recorded. A deep build without that provider must fail closed rather than silently fall back.
 
-Resume from recorded pipeline/batch receipts when inputs, config, and provider identities still match. Rebuild the transitive dependency closure when a source revision changes; reuse unaffected artifacts only when their input hashes still match.
+Resume from recorded pipeline/batch receipts when inputs, config, and provider identities still match. Rebuild the transitive dependency closure when a source revision changes; reuse unaffected Knowledge units only when their window lineage remains current and the invalidation graph does not mark them. Pack generations commit through one atomic `.current` pointer, so an interrupted multi-file write cannot become readable as the active Pack.
 
 Extraction is checkpointed atomically per evidence window. `--interrupt-after-extractions <n>` exists only for deterministic recovery testing; do not use it in normal builds.
 
@@ -125,7 +125,7 @@ Evaluate a bounded evolution candidate first:
 node dist/src/cli.js eval --pack <pack-path> --evolution <candidate.json>
 ```
 
-The candidate file contains `{ "edit": { "unit_id": "...", "operations": [...] } }`. Evolution always uses the repository's fixed scenario suite; caller-selected `--scenarios` are rejected for this path. The evaluator binds every scenario definition hash into an artifact-bound verification receipt and returns its ID. To apply an eligible candidate, pass only the edit and that persisted receipt ID:
+The candidate file contains `{ "edit": { "unit_id": "...", "operations": [...] } }`. Evolution always uses the repository's fixed ground-truth scenario suite; caller-selected `--scenarios` are rejected for this path. The evaluator binds every scenario definition hash into an artifact-bound verification receipt and returns its ID. A candidate must improve the actual scenario pass ratio; filling contract fields without changing any scenario outcome is not improvement. To apply an eligible candidate, pass only the edit and that persisted receipt ID:
 
 ```bash
 node dist/src/cli.js record --pack <pack-path> --evolution <verified-edit.json>
@@ -142,6 +142,7 @@ npm test
 npm run typecheck
 npm run build
 npm run eval
+npm run validate:skill
 python3 /Users/arianx/.codex/skills/.system/skill-creator/scripts/quick_validate.py .
 ```
 

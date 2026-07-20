@@ -149,7 +149,14 @@ export function extractCandidates(
       risk_class: action.risk_class,
       derived_from: [window.window_id],
       supersedes: [],
-      ...(externalIds === undefined || externalIds.length === 0 ? {} : { external_ids: [...externalIds] }),
+      ...(externalIds === undefined || externalIds.length === 0 ? {} : {
+        external_ids: [...externalIds],
+        external_provenance: externalIds.map((externalId) => ({
+          external_id: externalId,
+          truth_class: truthClass,
+          evidence_refs: [...window.span_ids],
+        })),
+      }),
     });
 
     for (const line of lines) {
@@ -199,7 +206,14 @@ export function extractCandidates(
         risk_class: lensAction.risk_class,
         derived_from: [window.window_id],
         supersedes: [],
-        ...(externalIds === undefined || externalIds.length === 0 ? {} : { external_ids: [...externalIds] }),
+        ...(externalIds === undefined || externalIds.length === 0 ? {} : {
+          external_ids: [...externalIds],
+          external_provenance: externalIds.map((externalId) => ({
+            external_id: externalId,
+            truth_class: truthClass,
+            evidence_refs: [...window.span_ids],
+          })),
+        }),
       });
     }
   }
