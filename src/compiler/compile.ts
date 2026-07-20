@@ -27,6 +27,7 @@ export interface CompileResult {
   rejected: RejectedCandidate[];
   organization: OrganizationIR;
   playUnits: PlayUnit[];
+  stageReceipts: StageReceipt[];
   receipt: StageReceipt;
 }
 
@@ -96,6 +97,54 @@ export function compileWindows(
 ): CompileResult {
   const extracted = extractCandidates(windows, options.sourceFamilies);
   const reconciled = reconcileKnowledge(extracted.candidates);
+  const now = new Date().toISOString();
+  const stageReceipt = (
+    stage: string,
+    type: StageReceipt["type"],
+    inputIds: string[],
+    outputIds: string[],
+    payload: unknown,
+    metrics: Record<string, number>,
+  ): StageReceipt => ({
+    schema_version: SCHEMA_VERSION,
+    receipt_id: stableId("receipt", { type, stage, inputIds, outputIds, payload }),
+    type,
+    stage,
+    input_ids: inputIds,
+    input_hash: stableId("input", inputIds),
+    output_ids: outputIds,
+    output_hash: sha256(canonicalJson(payload)),
+    config_hash: stableId("config", { extractor: "deterministic-baseline-v1", stage }),
+    provider_snapshots: [{ provider: "deterministic-baseline", version: "1", available: true }],
+    degradation_flags: [],
+    created_at: now,
+    metrics,
+    errors: [],
+  });
+  const extractionReceipt = stageReceipt(
+    "extracted",
+    "pass",
+    windows.map((window) => window.window_id),
+    [...extracted.candidates.map((unit) => unit.unit_id), ...extracted.rejected.map((item) => item.unit_id)],
+    extracted,
+    { candidates: extracted.candidates.length, rejected: extracted.rejected.length },
+  );
+  const reconciliationReceipt = stageReceipt(
+    "reconciled",
+    "reconciliation",
+    extracted.candidates.map((unit) => unit.unit_id),
+    [
+      ...reconciled.units.map((unit) => unit.unit_id),
+      ...reconciled.relations.map((relation) => relation.relation_id),
+      ...reconciled.contradictions.map((item) => item.contradiction_id),
+    ],
+    reconciled,
+    {
+      units: reconciled.units.length,
+      relations: reconciled.relations.length,
+      contradictions: reconciled.contradictions.length,
+    },
+  );
   const compileReceiptId = stableId("receipt", {
     type: "compile",
     windows: windows.map((window) => window.window_id),
@@ -110,6 +159,23 @@ export function compileWindows(
     .filter((unit): unit is PlayUnit => unit !== undefined)
     .sort((left, right) => left.unit_id.localeCompare(right.unit_id));
   const organization = organizeKnowledge(spans, units, reconciled.relations, reconciled.contradictions);
+  const organizationReceipt = stageReceipt(
+    "organized",
+    "pass",
+    units.map((unit) => unit.unit_id),
+    [
+      ...organization.taxonomy.map((node) => node.node_id),
+      ...organization.communities.map((community) => community.community_id),
+      ...organization.summaries.map((summary) => summary.summary_id),
+    ],
+    organization,
+    {
+      taxonomy_nodes: organization.taxonomy.length,
+      communities: organization.communities.length,
+      summaries: organization.summaries.length,
+      coverage_ratio: organization.coverage.coverage_ratio,
+    },
+  );
   const receipt: StageReceipt = {
     schema_version: SCHEMA_VERSION,
     receipt_id: compileReceiptId,
@@ -122,7 +188,7 @@ export function compileWindows(
     config_hash: stableId("config", { extractor: "deterministic-baseline-v1" }),
     provider_snapshots: [{ provider: "deterministic-baseline", version: "1", available: true }],
     degradation_flags: [],
-    created_at: new Date().toISOString(),
+    created_at: now,
     metrics: {
       windows: windows.length,
       candidates: extracted.candidates.length,
@@ -141,6 +207,7 @@ export function compileWindows(
     rejected: extracted.rejected,
     organization,
     playUnits,
+    stageReceipts: [extractionReceipt, reconciliationReceipt, organizationReceipt, receipt],
     receipt,
   };
 }

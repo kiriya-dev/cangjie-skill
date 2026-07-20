@@ -163,6 +163,36 @@ function validationReceipt(pack: PackData): StageReceipt {
   };
 }
 
+function normalizationReceipt(pack: PackData, rootSpanIds: string[]): StageReceipt {
+  return {
+    schema_version: SCHEMA_VERSION,
+    receipt_id: stableId("receipt", {
+      type: "normalization",
+      sourceSet: pack.manifest.source_set_hash,
+      rootSpanIds,
+    }),
+    type: "pass",
+    stage: "normalized",
+    input_ids: pack.sources.map((source) => source.source_id),
+    input_hash: stableId("normalization_input", pack.sources.map((source) => ({
+      source_id: source.source_id,
+      source_hash: source.source_hash,
+    }))),
+    output_ids: rootSpanIds,
+    output_hash: stableId("normalization_output", rootSpanIds),
+    config_hash: stableId("normalization_config", { unicode: "NFC", encoding: "UTF-8" }),
+    provider_snapshots: [],
+    degradation_flags: [],
+    created_at: new Date().toISOString(),
+    metrics: {
+      sources: pack.sources.length,
+      root_spans: rootSpanIds.length,
+      characters: pack.sources.reduce((total, source) => total + source.characters, 0),
+    },
+    errors: [],
+  };
+}
+
 async function writeIndexSnapshot(packPath: string, pack: PackData): Promise<void> {
   const units = Object.fromEntries(pack.knowledge_units.map((unit) => [unit.unit_id, {
     terms: [...new Set(tokenize([unit.title, unit.statement, ...unit.tags].join(" ")))].sort(),
@@ -214,6 +244,7 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
   });
   const windowReceipt = windowStageReceipt(windowed, windowConfig);
   const compiled = compileWindows(windowed.windows, windowed.spans);
+  const normalized = normalizationReceipt(existing, rootSpans.map((span) => span.source_span_id));
   const semanticDegradation = {
     code: "SEMANTIC_UNAVAILABLE",
     stage: "index",
@@ -238,7 +269,12 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     rejected: compiled.rejected,
     organization: compiled.organization,
     play_units: compiled.playUnits,
-    receipts: [...existing.receipts.filter((receipt) => !["pass", "compile", "validation"].includes(receipt.type)), windowReceipt, compiled.receipt],
+    receipts: [
+      ...existing.receipts.filter((receipt) => receipt.type === "ingest" || receipt.type === "execution" || receipt.type === "evolution"),
+      normalized,
+      windowReceipt,
+      ...compiled.stageReceipts,
+    ],
   };
   const validation = validationReceipt(draft);
   draft.receipts.push(validation);
@@ -259,9 +295,14 @@ async function buildCommand(args: string[], io: CliIo): Promise<number> {
     completed_stages: result.ok ? ["inventoried", "normalized", "windowed", "extracted", "reconciled", "organized", "compiled", "validated", "active"] : ["inventoried", "normalized", "windowed", "extracted", "reconciled", "organized", "compiled"],
     stage_receipt_ids: {
       inventoried: existing.receipts.find((receipt) => receipt.type === "ingest")?.receipt_id,
+      normalized: normalized.receipt_id,
       windowed: windowReceipt.receipt_id,
+      extracted: compiled.stageReceipts.find((receipt) => receipt.stage === "extracted")?.receipt_id,
+      reconciled: compiled.stageReceipts.find((receipt) => receipt.stage === "reconciled")?.receipt_id,
+      organized: compiled.stageReceipts.find((receipt) => receipt.stage === "organized")?.receipt_id,
       compiled: compiled.receipt.receipt_id,
       validated: validation.receipt_id,
+      active: validation.receipt_id,
     },
     config_hash: stableId("pipeline_config", { profile: selectedProfile, windowConfig }),
     updated_at: now,
