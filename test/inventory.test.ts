@@ -86,3 +86,19 @@ test("excluded sources emit no spans and reference-only sources remain non-compi
   assert.equal(result.spans.length, 1);
   assert.equal(result.spans[0]?.source_id, result.entries[1]?.source_id);
 });
+
+test("malformed JSON and JSONL are accounted as failed inputs with line diagnostics", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cangjie-parse-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const json = join(directory, "broken.json");
+  const jsonl = join(directory, "broken.jsonl");
+  await writeFile(json, "{ broken", "utf8");
+  await writeFile(jsonl, '{"ok":true}\n{broken}\n', "utf8");
+
+  const result = await inventorySources([json, jsonl]);
+
+  assert.deepEqual(result.entries.map((entry) => entry.status), ["failed", "failed"]);
+  assert.match(result.entries[0]?.error ?? "", /JSON_PARSE_FAILED/);
+  assert.match(result.entries[1]?.error ?? "", /JSONL_PARSE_FAILED:2/);
+  assert.equal(result.spans.length, 0);
+});

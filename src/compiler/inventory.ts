@@ -80,10 +80,32 @@ export async function inventorySources(values: readonly (string | DeclaredSource
     const sourceId = stableId("source", { path, externalId: declaration.externalId });
     const supported = extension in MEDIA_TYPES;
     const text = supported ? bytes.toString("utf8").normalize("NFC") : "";
+    let parseError: string | undefined;
+    if (extension === ".json" && text.length > 0) {
+      try {
+        JSON.parse(text);
+      } catch (error) {
+        parseError = `JSON_PARSE_FAILED:${error instanceof Error ? error.message : String(error)}`;
+      }
+    } else if (extension === ".jsonl" && text.length > 0) {
+      const lines = text.split(/\r?\n/u);
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index]?.trim() ?? "";
+        if (line.length === 0) continue;
+        try {
+          JSON.parse(line);
+        } catch (error) {
+          parseError = `JSONL_PARSE_FAILED:${index + 1}:${error instanceof Error ? error.message : String(error)}`;
+          break;
+        }
+      }
+    }
     const status: SourceRecord["status"] = declaration.allowedUse === "excluded"
       ? "excluded"
       : !supported
         ? "unsupported"
+        : parseError !== undefined
+          ? "failed"
         : text.length === 0
           ? "empty"
           : "supported";
@@ -99,7 +121,11 @@ export async function inventorySources(values: readonly (string | DeclaredSource
       trust: declaration.trust ?? "untrusted",
       allowed_use: declaration.allowedUse ?? "compile",
       characters: text.length,
-      ...(supported ? {} : { error: `Unsupported extension: ${extension || "none"}` }),
+      ...(parseError !== undefined
+        ? { error: parseError }
+        : supported
+          ? {}
+          : { error: `Unsupported extension: ${extension || "none"}` }),
       ...(declaration.externalId === undefined ? {} : { external_id: declaration.externalId }),
       ...(declaration.evidenceStatus === undefined ? {} : { evidence_status: declaration.evidenceStatus }),
     };

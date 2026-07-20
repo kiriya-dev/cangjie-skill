@@ -522,21 +522,7 @@ async function reconcileCommand(args: string[], io: CliIo): Promise<number> {
   const parsed = parseArgs({ args, options: { pack: { type: "string" } }, strict: true });
   const packPath = optionString(parsed.values.pack, "--pack");
   const pack = await readPack(packPath);
-  const compiled = compileWindows(pack.windows, pack.spans);
-  const updated: PackData = {
-    ...pack,
-    knowledge_units: compiled.units,
-    relations: compiled.relations,
-    contradictions: compiled.contradictions,
-    rejected: compiled.rejected,
-    organization: compiled.organization,
-    play_units: compiled.playUnits,
-    receipts: [...pack.receipts.filter((receipt) => receipt.type !== "reconciliation" && receipt.type !== "compile"), compiled.receipt],
-    manifest: { ...pack.manifest, state: "compiled", updated_at: new Date().toISOString() },
-  };
-  await writePack(packPath, updated);
-  emit(io, { units: compiled.units.length, contradictions: compiled.contradictions.length, receipt: compiled.receipt.receipt_id });
-  return 0;
+  return buildCommand(["--pack", packPath, "--profile", pack.manifest.profile], io);
 }
 
 async function recordCommand(args: string[], io: CliIo): Promise<number> {
