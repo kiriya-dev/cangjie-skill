@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test --test-concurrency=1",
     "eval": "node --import tsx --test --test-concurrency=1 test/scale.test.ts test/security.test.ts test/parity.test.ts test/eval.test.ts",
-    "validate:skill": "node --import tsx --test --test-concurrency=1 test/skill-contract.test.ts"
+    "validate:skill": "python3 scripts/quick_validate.py ."
   },
   "devDependencies": {
     "@types/node": "22.20.1",

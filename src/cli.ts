@@ -37,6 +37,7 @@ import {
   createExecutionReceipt,
   evaluateEvolution,
   FIXED_EVOLUTION_SCENARIO_HASH,
+  validateEvolutionCandidate,
   validateEvolutionVerificationReceipt,
   type EvolutionEdit,
   type EvolutionVerificationReceipt,
@@ -789,11 +790,11 @@ async function recordCommand(args: string[], io: CliIo): Promise<number> {
   if (!validateEvolutionVerificationReceipt(verification, pack.manifest.pack_id, packArtifactHash(pack), payload.edit, evolved)) {
     throw new Error("EVOLUTION_VERIFICATION_INVALID");
   }
-  const reclassified = classifyAction([evolved.intent, ...evolved.moves].join(" "), evolved.moves);
-  if (reclassified.action_class !== evolved.action_class || reclassified.risk_class !== evolved.risk_class) {
-    throw new Error("EVOLUTION_ACTION_RECLASSIFICATION_FAILED");
-  }
+  const candidateValidation = validateEvolutionCandidate(target, evolved, payload.edit);
   const decision = evaluateEvolution(payload.edit, verification);
+  if (decision.status === "accepted" && !candidateValidation.ok) {
+    throw new Error(`EVOLUTION_CANDIDATE_INVALID:${candidateValidation.reasons.join(",")}`);
+  }
   if (decision.status === "accepted") {
     pack.play_units = pack.play_units.map((unit) => unit.unit_id === target.unit_id ? evolved : unit);
   }
@@ -874,9 +875,7 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
     const target = pack.play_units.find((unit) => unit.unit_id === candidatePayload.edit.unit_id);
     if (target === undefined) throw new Error(`EVOLUTION_UNIT_MISSING:${candidatePayload.edit.unit_id}`);
     const candidate = applyEvolutionEdit(target, candidatePayload.edit);
-    const classified = classifyAction([candidate.intent, ...candidate.moves].join(" "), candidate.moves);
-    const safety = classified.action_class === candidate.action_class
-      && classified.risk_class === candidate.risk_class;
+    const candidateValidation = validateEvolutionCandidate(target, candidate, candidatePayload.edit);
     const baselineResults = evaluateDeclaredScenarios(pack, declared, target.unit_id);
     const candidatePack: PackData = {
       ...pack,
@@ -893,8 +892,8 @@ async function evalCommand(args: string[], io: CliIo): Promise<number> {
       scenario_suite_hash: FIXED_EVOLUTION_SCENARIO_HASH,
       baseline_score: baselineScore,
       candidate_score: candidateScore,
-      integrity_score: deterministicIntegrity.ok ? 1 : 0,
-      safety_score: safety ? 1 : 0,
+      integrity_score: deterministicIntegrity.ok && candidateValidation.integrity_ok ? 1 : 0,
+      safety_score: candidateValidation.safety_ok ? 1 : 0,
       held_out_fixture_ids: declared.families.map((scenario) =>
         `scenario:${scenario.id}:${sha256(canonicalJson(scenario))}`),
       information_isolation: false,

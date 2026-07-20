@@ -103,7 +103,7 @@ export function compileWindows(
   const reconciliationReceipt = stageReceipt(
     "reconciled",
     "reconciliation",
-    extracted.candidates.map((unit) => unit.unit_id),
+    [...reusableUnits, ...extracted.candidates].map((unit) => unit.unit_id),
     [
       ...reconciled.units.map((unit) => unit.unit_id),
       ...reconciled.relations.map((relation) => relation.relation_id),

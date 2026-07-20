@@ -168,6 +168,9 @@ test("CLI re-ingest performs persisted incremental compilation and writes invali
   const extractionReceipt = after.receipts.find((receipt) => receipt.stage === "extracted")!;
   assert.ok(extractionReceipt.input_ids.length < after.windows.length);
   assert.ok(extractionReceipt.metrics.reused_units! >= 19);
+  const reconciliationReceipt = after.receipts.find((receipt) => receipt.stage === "reconciled")!;
+  const reconciledInputIds = new Set(reconciliationReceipt.input_ids);
+  assert.ok(after.knowledge_units.every((unit) => reconciledInputIds.has(unit.unit_id)));
 });
 
 test("CLI resumes extraction from atomically persisted checkpoints after interruption", async (context) => {
@@ -261,7 +264,7 @@ test("CLI applies independently verified evolution and buffers rejected candidat
   const rejectedCandidate = join(directory, "rejected-candidate.json");
   const contractOnlyCandidate = join(directory, "contract-only-candidate.json");
   const acceptedEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/signals/-", value: "evolution-retrieval-proof-7349" }] };
-  const rejectedEdit = { unit_id: unit.unit_id, operations: [{ op: "replace", path: "/stop_conditions/0", value: unit.stop_conditions[0] }] };
+  const rejectedEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Evidence was already reviewed" }] };
   const contractOnlyEdit = { unit_id: unit.unit_id, operations: [{ op: "add", path: "/known_failures/-", value: "Completeness only" }] };
   await writeFile(acceptedCandidate, JSON.stringify({ edit: acceptedEdit }), "utf8");
   await writeFile(rejectedCandidate, JSON.stringify({ edit: rejectedEdit }), "utf8");
@@ -334,6 +337,20 @@ test("CLI rejects caller-authored evolution scores and reclassified unsafe moves
   assert.equal((await invokeCli(["record", "--pack", packPath, "--evolution", maliciousRecord])).code, 1);
   const after = await readPack(packPath);
   assert.ok(after.play_units.every((candidate) => candidate.moves.every((move) => !move.includes("id_rsa"))));
+
+  const bundledCandidate = join(directory, "bundled-candidate.json");
+  await writeFile(bundledCandidate, JSON.stringify({
+    edit: {
+      unit_id: unit.unit_id,
+      operations: [
+        { op: "add", path: "/signals/-", value: "evolution-retrieval-proof-7349" },
+        { op: "delete", path: "/stop_conditions/0" },
+      ],
+    },
+  }), "utf8");
+  const bundled = await invokeCli(["eval", "--pack", packPath, "--evolution", bundledCandidate]);
+  assert.equal((bundled.json as { eligible: boolean }).eligible, false);
+  assert.equal((bundled.json as { decision: { reason: string } }).decision.reason, "INTEGRITY_GATE_FAILED");
 });
 
 test("CLI eval executes declared scenarios and refuses a synthetic success without a pack", async (context) => {

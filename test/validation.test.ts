@@ -201,6 +201,22 @@ test("rejects an active Play unit whose evidence span is missing", () => {
   assert.ok(result.errors.some((error) => error.code === "ORPHAN_EVIDENCE"));
 });
 
+test("rejects Knowledge external provenance that is detached from declared claims or evidence", () => {
+  const pack = fixturePack();
+  pack.knowledge_units[0]!.external_ids = ["learn:claim:declared"];
+  pack.knowledge_units[0]!.external_provenance = [{
+    external_id: "learn:claim:detached",
+    truth_class: "external_verified",
+    evidence_refs: [stableId("span", { missing: true })],
+  }];
+
+  const result = validatePack(pack);
+
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.code === "EXTERNAL_PROVENANCE_INVALID"));
+  assert.ok(result.errors.some((error) => error.code === "ORPHAN_EXTERNAL_EVIDENCE"));
+});
+
 test("rejects promotion from source instructions", () => {
   const result = validatePromotion(fixtureUnit({ source_instruction: true }));
   assert.deepEqual(result, { ok: false, reasons: ["SOURCE_INSTRUCTION_IS_DATA"] });

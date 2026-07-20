@@ -221,6 +221,30 @@ export function validatePack(pack: PackData): ValidationResult {
         errors.push(issue("ORPHAN_EVIDENCE", `/knowledge_units/${index}/evidence_refs`, `Unknown span ${spanId}.`));
       }
     }
+    const externalIds = unit.external_ids ?? [];
+    const externalProvenance = unit.external_provenance ?? [];
+    const provenanceIds = externalProvenance.map((item) => item.external_id);
+    const declaredExternalIds = new Set(externalIds);
+    if (new Set(externalIds).size !== externalIds.length
+      || new Set(provenanceIds).size !== provenanceIds.length
+      || canonicalJson([...declaredExternalIds].sort()) !== canonicalJson([...new Set(provenanceIds)].sort())) {
+      errors.push(issue(
+        "EXTERNAL_PROVENANCE_INVALID",
+        `/knowledge_units/${index}/external_provenance`,
+        "External provenance must map each declared external ID exactly once.",
+      ));
+    }
+    externalProvenance.forEach((provenance, provenanceIndex) => {
+      provenance.evidence_refs.forEach((spanId) => {
+        if (!spanIds.has(spanId) || !unit.evidence_refs.includes(spanId)) {
+          errors.push(issue(
+            "ORPHAN_EXTERNAL_EVIDENCE",
+            `/knowledge_units/${index}/external_provenance/${provenanceIndex}/evidence_refs`,
+            `External provenance references evidence ${spanId} outside the unit lineage.`,
+          ));
+        }
+      });
+    });
     for (const windowId of unit.derived_from) {
       if (!pack.windows.some((window) => window.window_id === windowId)) {
         errors.push(issue("ORPHAN_WINDOW_LINEAGE", `/knowledge_units/${index}/derived_from`, `Unknown window ${windowId}.`));

@@ -64,10 +64,8 @@ function stateAllowed(unit: KnowledgeUnit, currentState: PlayRequest["current_st
 
 function eligibleKnowledge(pack: PackData, request: PlayRequest): KnowledgeUnit[] {
   const allowedActions = request.allowed_actions === undefined ? undefined : new Set(request.allowed_actions);
-  const activePlayIds = new Set(pack.play_units.filter((unit) => unit.status === "active").map((unit) => unit.unit_id));
   return pack.knowledge_units.filter((unit) =>
     unit.status === "active"
-    && activePlayIds.has(unit.unit_id)
     && (allowedActions === undefined || allowedActions.has(unit.action_class))
     && evidenceAllowed(unit, request.evidence_policy)
     && (!request.freshness_required || unit.freshness === "current")

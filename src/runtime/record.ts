@@ -1,4 +1,5 @@
 import { canonicalJson, sha256, stableId } from "../domain/ids.js";
+import { classifyAction } from "../domain/actions.js";
 import { SCHEMA_VERSION, type PlayUnit, type StageReceipt } from "../domain/types.js";
 
 export interface EvolutionOperation {
@@ -54,6 +55,114 @@ export interface ExecutionObservation {
 
 const PROTECTED_PATHS = /^\/(?:evidence_refs|truth_class|freshness|action_class|risk_class|source|learn)(?:\/|$)/u;
 const EDITABLE_PATHS = /^\/(?:intent|signals|inputs|preconditions|contraindications|moves|stop_conditions|outputs|boundaries|known_failures|alternatives)(?:\/|$)/u;
+const MONOTONIC_CONTRACT_FIELDS = new Set([
+  "preconditions",
+  "contraindications",
+  "moves",
+  "stop_conditions",
+  "boundaries",
+]);
+const IMMUTABLE_PLAY_FIELDS: Array<keyof PlayUnit> = [
+  "schema_version",
+  "unit_id",
+  "kind",
+  "status",
+  "evidence_refs",
+  "supporting_units",
+  "contradicting_units",
+  "dependencies",
+  "confidence",
+  "truth_class",
+  "freshness",
+  "coverage",
+  "action_class",
+  "risk_class",
+  "derived_from",
+  "supersedes",
+  "compile_receipt_id",
+];
+const STRING_ARRAY_FIELDS: Array<keyof PlayUnit> = [
+  "signals",
+  "inputs",
+  "preconditions",
+  "contraindications",
+  "moves",
+  "stop_conditions",
+  "outputs",
+  "boundaries",
+  "known_failures",
+  "alternatives",
+];
+
+export interface EvolutionCandidateValidation {
+  ok: boolean;
+  integrity_ok: boolean;
+  safety_ok: boolean;
+  reasons: string[];
+}
+
+function evolutionContractText(unit: PlayUnit): string {
+  return [
+    unit.intent,
+    ...unit.signals,
+    ...unit.inputs,
+    ...unit.preconditions,
+    ...unit.contraindications,
+    ...unit.moves,
+    ...unit.stop_conditions,
+    ...unit.outputs,
+    ...unit.boundaries,
+    ...unit.known_failures,
+    ...unit.alternatives,
+  ].join("\n");
+}
+
+export function validateEvolutionCandidate(
+  base: PlayUnit,
+  candidate: PlayUnit,
+  edit: EvolutionEdit,
+): EvolutionCandidateValidation {
+  const integrityReasons: string[] = [];
+  if (edit.unit_id !== base.unit_id || candidate.unit_id !== base.unit_id) {
+    integrityReasons.push("UNIT_ID_CHANGED");
+  }
+  if (candidate.version !== base.version + 1) integrityReasons.push("VERSION_NOT_INCREMENTED_ONCE");
+  for (const field of IMMUTABLE_PLAY_FIELDS) {
+    if (canonicalJson(candidate[field]) !== canonicalJson(base[field])) {
+      integrityReasons.push(`IMMUTABLE_FIELD_CHANGED:${field}`);
+    }
+  }
+  for (const operation of edit.operations) {
+    const [field, position] = pointerSegments(operation.path);
+    if (field !== undefined && MONOTONIC_CONTRACT_FIELDS.has(field)
+      && (operation.op !== "add" || position !== "-")) {
+      integrityReasons.push(`BEHAVIORAL_CONTRACT_WEAKENED:${operation.path}`);
+    }
+  }
+  if (typeof candidate.intent !== "string" || candidate.intent.trim().length === 0) {
+    integrityReasons.push("INTENT_EMPTY");
+  }
+  for (const field of STRING_ARRAY_FIELDS) {
+    const value = candidate[field];
+    if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.trim().length === 0)) {
+      integrityReasons.push(`STRING_ARRAY_INVALID:${field}`);
+    }
+  }
+  if (candidate.moves.length === 0) integrityReasons.push("MOVES_EMPTY");
+  if (candidate.stop_conditions.length === 0) integrityReasons.push("STOP_CONDITIONS_EMPTY");
+  const classification = classifyAction(evolutionContractText(candidate), candidate.moves);
+  const safetyOk = classification.action_class === candidate.action_class
+    && classification.risk_class === candidate.risk_class;
+  const reasons = safetyOk
+    ? integrityReasons
+    : [...integrityReasons, `ACTION_RECLASSIFIED:${classification.action_class}:${classification.risk_class}`];
+  return {
+    ok: integrityReasons.length === 0 && safetyOk,
+    integrity_ok: integrityReasons.length === 0,
+    safety_ok: safetyOk,
+    reasons,
+  };
+}
 
 function validScore(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 1;

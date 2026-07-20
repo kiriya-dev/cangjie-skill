@@ -247,6 +247,23 @@ test("candidate Knowledge units are never selectable through Play", () => {
   assert.ok(plan.moves.every((move) => move !== "Inspect evidence"));
 });
 
+test("active declarative Knowledge remains retrievable without a procedural Play projection", () => {
+  const pack = fixturePack();
+  pack.knowledge_units.push(knowledge({
+    unit_id: "unit_quasar_concept",
+    kind: "concept",
+    title: "Quasar evidence concept",
+    statement: "Quasar evidence is a declarative concept.",
+    normalized_statement: "quasar evidence is a declarative concept",
+    moves: [],
+    stop_conditions: [],
+    tags: ["quasar", "concept"],
+  }));
+  const plan = play(pack, { goal: "locate the quasar concept", mode: "locate" });
+  assert.ok(plan.selected_units.some((unit) => unit.unit_id === "unit_quasar_concept"));
+  assert.ok(plan.evidence.some((item) => item.source_span_id === "span_review"));
+});
+
 test("the shared Play runtime rejects a pack that is not active", () => {
   const pack = fixturePack();
   pack.manifest.state = "inventoried";
