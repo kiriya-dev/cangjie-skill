@@ -30,4 +30,4 @@
 
 ## Current phase
 
-Planning. The approved design is `docs/superpowers/specs/2026-07-21-cangjie-playable-knowledge-design.md`. Product implementation is intentionally absent until the design review and implementation plan gates are complete.
+Developing and verifying V1 on `feat/playable-knowledge-v1`. The approved design is `docs/superpowers/specs/2026-07-21-cangjie-playable-knowledge-design.md`; the executable plan is `docs/superpowers/plans/2026-07-21-playable-knowledge-v1.md`.

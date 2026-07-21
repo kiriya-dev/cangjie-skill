@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/play/1.0.0",
+  "title": "Cangjie PlayIR unit",
+  "type": "object",
+  "required": ["schema_version", "unit_id", "version", "kind", "status", "intent", "signals", "inputs", "preconditions", "contraindications", "moves", "stop_conditions", "outputs", "boundaries", "known_failures", "alternatives", "evidence_refs", "supporting_units", "contradicting_units", "dependencies", "confidence", "truth_class", "freshness", "coverage", "action_class", "risk_class", "derived_from", "supersedes", "compile_receipt_id"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "unit_id": { "$ref": "#/$defs/unitId" },
+    "version": { "type": "integer", "minimum": 1 },
+    "kind": { "enum": ["concept", "claim", "procedure", "heuristic", "boundary", "case", "metric", "decision", "actor", "event", "contradiction", "question"] },
+    "status": { "enum": ["active", "superseded", "retired"] },
+    "intent": { "type": "string", "minLength": 1 },
+    "signals": { "$ref": "#/$defs/strings" },
+    "inputs": { "$ref": "#/$defs/strings" },
+    "preconditions": { "$ref": "#/$defs/strings" },
+    "contraindications": { "$ref": "#/$defs/strings" },
+    "moves": { "$ref": "#/$defs/strings" },
+    "stop_conditions": { "$ref": "#/$defs/strings" },
+    "outputs": { "$ref": "#/$defs/strings" },
+    "boundaries": { "$ref": "#/$defs/strings" },
+    "known_failures": { "$ref": "#/$defs/strings" },
+    "alternatives": { "$ref": "#/$defs/strings" },
+    "evidence_refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" } },
+    "supporting_units": { "$ref": "#/$defs/unitIds" },
+    "contradicting_units": { "$ref": "#/$defs/unitIds" },
+    "dependencies": { "$ref": "#/$defs/unitIds" },
+    "confidence": {
+      "type": "object",
+      "required": ["source_support", "source_diversity", "completeness"],
+      "properties": {
+        "source_support": { "type": "number", "minimum": 0 },
+        "source_diversity": { "type": "number", "minimum": 0 },
+        "completeness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "verifier": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "truth_class": { "enum": ["source_claim", "corroborated", "external_verified", "agent_inference", "contested", "stale"] },
+    "freshness": { "enum": ["current", "stale", "unknown", "not_applicable"] },
+    "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
+    "action_class": { "enum": ["read_only", "local_mutation", "network", "publish", "credential", "payment"] },
+    "risk_class": { "enum": ["none", "low", "medium", "high"] },
+    "derived_from": { "$ref": "#/$defs/unitIds" },
+    "supersedes": { "$ref": "#/$defs/unitIds" },
+    "compile_receipt_id": { "type": "string", "pattern": "^receipt_[0-9a-f]{24}$" }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unitId": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" },
+    "unitIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/unitId" } }
+  },
+  "additionalProperties": false
+}

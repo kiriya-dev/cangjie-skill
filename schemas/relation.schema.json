@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/relation/1.0.0",
+  "type": "object",
+  "required": ["schema_version", "relation_id", "kind", "from_unit_id", "to_unit_id", "evidence_refs", "confidence", "derived"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "relation_id": { "type": "string", "pattern": "^relation_[0-9a-f]{24}$" },
+    "kind": { "enum": ["supports", "contradicts", "depends_on", "precedes", "generalizes", "specializes", "example_of", "applies_when", "fails_when", "measured_by", "derived_from", "supersedes"] },
+    "from_unit_id": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" },
+    "to_unit_id": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" },
+    "evidence_refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" } },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "derived": { "type": "boolean" }
+  },
+  "additionalProperties": false
+}

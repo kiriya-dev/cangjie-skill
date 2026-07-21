@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiriya.dev/cangjie/schemas/organization/1.0.0",
+  "title": "Cangjie OrganizationIR",
+  "type": "object",
+  "required": ["taxonomy", "communities", "summaries", "coverage"],
+  "properties": {
+    "taxonomy": { "type": "array", "items": { "$ref": "#/$defs/taxonomy" } },
+    "communities": { "type": "array", "items": { "$ref": "#/$defs/community" } },
+    "summaries": { "type": "array", "items": { "$ref": "#/$defs/summary" } },
+    "coverage": { "$ref": "#/$defs/coverage" }
+  },
+  "$defs": {
+    "unitIds": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^unit_[0-9a-f]{24}$" } },
+    "spanIds": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^span_[0-9a-f]{24}$" } },
+    "taxonomy": {
+      "type": "object",
+      "required": ["node_id", "label", "unit_ids", "status"],
+      "properties": {
+        "node_id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "parent_id": { "type": "string", "minLength": 1 },
+        "unit_ids": { "$ref": "#/$defs/unitIds" },
+        "status": { "enum": ["proposed", "active"] }
+      },
+      "additionalProperties": false
+    },
+    "community": {
+      "type": "object",
+      "required": ["community_id", "label", "unit_ids", "representative_evidence", "level"],
+      "properties": {
+        "community_id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "unit_ids": { "$ref": "#/$defs/unitIds" },
+        "representative_evidence": { "$ref": "#/$defs/spanIds" },
+        "level": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "required": ["summary_id", "level", "label", "unit_ids", "evidence_refs", "text"],
+      "properties": {
+        "summary_id": { "type": "string", "minLength": 1 },
+        "level": { "enum": ["source", "section", "community", "corpus"] },
+        "label": { "type": "string", "minLength": 1 },
+        "unit_ids": { "$ref": "#/$defs/unitIds" },
+        "evidence_refs": { "$ref": "#/$defs/spanIds" },
+        "text": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["source_span_count", "covered_span_count", "coverage_ratio", "uncovered_span_ids", "unresolved_contradiction_ids", "incomplete_procedure_ids"],
+      "properties": {
+        "source_span_count": { "type": "integer", "minimum": 0 },
+        "covered_span_count": { "type": "integer", "minimum": 0 },
+        "coverage_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "uncovered_span_ids": { "$ref": "#/$defs/spanIds" },
+        "unresolved_contradiction_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^contradiction_[0-9a-f]{24}$" } },
+        "incomplete_procedure_ids": { "$ref": "#/$defs/unitIds" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
